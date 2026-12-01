@@ -562,7 +562,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let (weak, app, anim) = (ui.as_weak(), app.clone(), anim.clone());
-        ui.on_close(move || {
+        ui.on_dismiss(move || {
             if let Some(ui) = weak.upgrade() {
                 close_panel(&ui, &app, &anim);
             }

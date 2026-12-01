@@ -322,13 +322,13 @@ export component Sidebar inherits Window {
     callback username-changed(string);
     callback refresh();
     callback power();
-    callback close();
+    callback dismiss();
 
     FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.page != 0) { root.page = 0; } else { root.close(); }
+                if (root.page != 0) { root.page = 0; } else { root.dismiss(); }
                 return accept;
             }
             reject
