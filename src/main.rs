@@ -18,7 +18,7 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{BOOL, POINT, RECT},
-        Graphics::Gdi::CreateRoundRectRgn,
+        Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn},
         Media::Audio::{
             eCapture, eMultimedia, eRender, EDataFlow, Endpoints::IAudioEndpointVolume,
             IMMDeviceEnumerator, MMDeviceEnumerator,
