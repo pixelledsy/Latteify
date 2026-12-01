@@ -4,7 +4,9 @@ import "../fonts/Gabarito-SemiBold.ttf";
 
 export struct TileData { id: string, glyph: string, title: string, subtitle: string, active: bool, dim: bool }
 export struct Notif { app: string, title: string, time: string }
-export struct Feature { id: string, label: string, on: bool }
+export struct LRow { id: string, name: string, kind: string, target: string }
+export struct Metric { name: string, sub: string, value: string, color: color, bars: [float] }
+export struct CalCell { day: string, cur: bool, today: bool }
 
 // Flipped by Rust when the panel opens/closes; drives the entrance animations.
 export global Motion {
@@ -67,6 +69,118 @@ component Switch inherits Rectangle {
     ta := TouchArea { clicked => { root.toggled(); } }
 }
 
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 32px;
+    border-radius: ta.pressed ? 10px : 16px;
+    background: root.on ? Theme.primary : Theme.container-hi;
+    animate background { duration: 180ms; }
+    animate border-radius { duration: 150ms; easing: Theme.smooth; }
+    Text {
+        text: root.text;
+        color: root.on ? Theme.on-primary : Theme.text;
+        font-size: 11px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Field inherits Rectangle {
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> secret;
+    callback edited(string);
+    height: 42px;
+    border-radius: 21px;
+    background: Theme.container;
+    Text {
+        x: 16px;
+        width: 66px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.label;
+        font-size: 11px;
+        color: Theme.muted;
+        overflow: elide;
+    }
+    TextInput {
+        x: 86px;
+        width: parent.width - 102px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        font-size: 13px;
+        color: Theme.text;
+        input-type: root.secret ? InputType.password : InputType.text;
+        selection-background-color: Theme.primary;
+        selection-foreground-color: Theme.on-primary;
+        text <=> root.text;
+        edited => { root.edited(self.text); }
+    }
+}
+
+component NavRow inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    callback clicked;
+    height: 44px;
+    border-radius: ta.pressed ? 14px : 22px;
+    background: Theme.container;
+    animate border-radius { duration: 150ms; easing: Theme.smooth; }
+    Glyph { x: 6px; width: 32px; height: parent.height; text: root.glyph; color: Theme.primary; }
+    Text { x: 46px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 13px; color: Theme.text; }
+    Glyph { x: parent.width - 38px; width: 28px; height: parent.height; text: "\u{E76C}"; color: Theme.muted; font-size: 12px; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component SwitchRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback toggled;
+    height: 42px;
+    border-radius: 21px;
+    background: Theme.container;
+    Text { x: 16px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 12px; color: Theme.text; }
+    Switch {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        on: root.on;
+        toggled => { root.toggled(); }
+    }
+}
+
+component PageFrame inherits Rectangle {
+    in property <int> index;
+    in property <int> current;
+    x: root.current == root.index ? 0px : (root.current > root.index ? -50px : 60px);
+    opacity: root.current == root.index ? 1 : 0;
+    visible: self.opacity > 0.01;
+    animate x { duration: 300ms; easing: Theme.smooth; }
+    animate opacity { duration: 220ms; }
+    @children
+}
+
+component PageHeader inherits Rectangle {
+    in property <string> title;
+    callback back();
+    height: 34px;
+    RoundButton { x: 0; glyph: "\u{E72B}"; clicked => { root.back(); } }
+    Text {
+        x: 44px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.title;
+        font-size: 16px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+}
+
 component Tile inherits Rectangle {
     in property <TileData> data;
     in property <int> order;
@@ -117,6 +231,54 @@ component Tile inherits Rectangle {
             }
         }
         ta := TouchArea { clicked => { root.clicked(); } }
+    }
+}
+
+// Draggable tile used by the Quick tiles editor.
+component EditTile inherits Rectangle {
+    in property <TileData> data;
+    in property <bool> ghost;
+    callback drag-start();
+    callback drag-move(length, length);
+    callback drag-end();
+    height: 50px;
+    border-radius: 25px;
+    background: Theme.container;
+    opacity: root.ghost ? 0.3 : 1;
+    animate opacity { duration: 120ms; }
+
+    Rectangle {
+        x: 7px;
+        y: (parent.height - self.height) / 2;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: Theme.container-hi;
+        Glyph { text: root.data.glyph; color: Theme.text; }
+    }
+    VerticalLayout {
+        x: 52px;
+        width: parent.width - 58px;
+        alignment: center;
+        Text { text: root.data.title; font-size: 12px; font-weight: 500; color: Theme.text; overflow: elide; }
+        Text { text: root.data.subtitle; font-size: 10px; color: Theme.muted; overflow: elide; }
+    }
+    ta := TouchArea {
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) {
+                    root.drag-start();
+                    root.drag-move(root.x + self.mouse-x, root.y + self.mouse-y);
+                } else if (e.kind == PointerEventKind.up) {
+                    root.drag-end();
+                }
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-move(root.x + self.mouse-x, root.y + self.mouse-y);
+            }
+        }
     }
 }
 
@@ -266,19 +428,18 @@ component Hero inherits Rectangle {
     if !root.editable: VerticalLayout {
         x: 92px;
         y: 120px;
-        width: 150px;
+        width: parent.width - 92px - 122px;
         height: 40px;
         alignment: center;
         Text { text: root.greeting; font-size: 14px; font-weight: 600; color: Theme.text; overflow: elide; }
         Text { text: root.uptime; font-size: 10px; color: Theme.muted; }
     }
     if !root.editable: HorizontalLayout {
-        x: parent.width - 154px;
+        x: parent.width - 114px;
         y: 123px;
-        width: 154px;
+        width: 114px;
         height: 34px;
         spacing: 6px;
-        RoundButton { glyph: "\u{E70F}"; clicked => { root.edit(); } }
         RoundButton { glyph: "\u{E72C}"; clicked => { root.refresh(); } }
         RoundButton { glyph: "\u{E713}"; fill: Theme.container-hi; clicked => { root.edit(); } }
         RoundButton { glyph: "\u{E7E8}"; fill: Theme.danger; fg: white; clicked => { root.power(); } }
@@ -294,8 +455,10 @@ export component Sidebar inherits Window {
     default-font-size: 13px;
     default-font-weight: 400;
 
+    // pages: 0 main, 1 customize, 2 quick-tile editor, 3 translator, 4 system, 5 calendar, 6 launchers
     in-out property <bool> pinned: true;
     in-out property <int> page: 0;
+
     in property <string> greeting;
     in property <string> uptime;
     in property <string> date-text;
@@ -304,18 +467,47 @@ export component Sidebar inherits Window {
     in-out property <float> volume;
     in property <[TileData]> tiles;
     in property <[Notif]> notifications;
-    in property <[Feature]> features;
     in-out property <image> banner;
     in-out property <bool> has-banner;
     in-out property <image> pfp;
     in-out property <bool> has-pfp;
     in property <bool> show-volume: true;
     in property <bool> show-notifs: true;
-    in property <bool> show-date: true;
+
+    // tile editor + launchers
+    in property <[TileData]> edit-active;
+    in property <[TileData]> edit-avail;
+    in property <[LRow]> launchers;
+    in-out property <string> drag-id;
+    in-out property <string> drag-title;
+    in-out property <string> drag-glyph;
+    in-out property <length> drag-x;
+    in-out property <length> drag-y;
+    in-out property <string> lf-name;
+    in-out property <int> lf-kind: 0;
+    in-out property <string> lf-target;
+
+    // translator
+    in-out property <string> tr-input;
+    in-out property <string> tr-output;
+    in-out property <string> tr-error;
+    in-out property <string> tr-key;
+    in-out property <string> tr-model;
+    in-out property <string> tr-email;
+    in-out property <int> tr-engine: 0;
+    in property <string> tr-from-name;
+    in property <string> tr-to-name;
+    in-out property <bool> tr-busy;
+    in-out property <bool> tr-settings;
+
+    // system + calendar
+    in property <[Metric]> metrics;
+    in property <string> cal-title;
+    in property <[CalCell]> cal-cells;
 
     callback volume-changed(float);
     callback tile-clicked(string);
-    callback feature-toggled(string);
+    callback section-toggled(string);
     callback clear-notifications();
     callback pick-banner();
     callback pick-pfp();
@@ -323,26 +515,50 @@ export component Sidebar inherits Window {
     callback refresh();
     callback power();
     callback dismiss();
+    callback tile-moved(string, bool, float);
+    callback launcher-add(string, int, string);
+    callback launcher-delete(string);
+    callback browse(int);
+    callback tr-translate();
+    callback tr-cycle(bool, int);
+    callback tr-swap();
+    callback tr-settings-changed();
+    callback cal-shift(int);
+    callback cal-today();
+
+    function finish-drag() {
+        if (root.drag-id != "") {
+            if (root.drag-y < editor.label-b-y - 8px) {
+                root.tile-moved(root.drag-id, true, editor.slot(editor.zone-a-y, root.edit-active.length));
+            } else {
+                root.tile-moved(root.drag-id, false, 0);
+            }
+            root.drag-id = "";
+        }
+    }
 
     FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.page != 0) { root.page = 0; } else { root.dismiss(); }
+                if (root.page == 2 || root.page == 6) {
+                    root.page = 1;
+                } else if (root.page != 0) {
+                    root.page = 0;
+                } else {
+                    root.dismiss();
+                }
                 return accept;
             }
             reject
         }
 
-        // ---------------- MAIN PAGE ----------------
-        Rectangle {
-            x: root.page == 0 ? 0px : -50px;
+        // ---------------- 0: MAIN ----------------
+        PageFrame {
+            index: 0;
+            current: root.page;
             width: parent.width;
             height: parent.height;
-            opacity: root.page == 0 ? 1 : 0;
-            visible: self.opacity > 0.01;
-            animate x { duration: 300ms; easing: Theme.smooth; }
-            animate opacity { duration: 220ms; }
 
             VerticalLayout {
                 padding: 16px;
@@ -396,20 +612,8 @@ export component Sidebar inherits Window {
                                 background: Theme.container-hi;
                                 Glyph { text: "\u{E7F4}"; color: Theme.text; }
                             }
-                            Text {
-                                x: 52px;
-                                y: 9px;
-                                text: n.app;
-                                font-size: 10px;
-                                color: Theme.muted;
-                            }
-                            Text {
-                                x: parent.width - self.width - 14px;
-                                y: 9px;
-                                text: n.time;
-                                font-size: 10px;
-                                color: Theme.muted;
-                            }
+                            Text { x: 52px; y: 9px; text: n.app; font-size: 10px; color: Theme.muted; }
+                            Text { x: parent.width - self.width - 14px; y: 9px; text: n.time; font-size: 10px; color: Theme.muted; }
                             Text {
                                 x: 52px;
                                 y: 24px;
@@ -449,56 +653,52 @@ export component Sidebar inherits Window {
                         x: parent.width - self.width;
                         y: 2px;
                         width: 36px;
-                        height: 34px;
                         glyph: "\u{E74D}";
                         clicked => { root.clear-notifications(); }
                     }
                 }
 
-                if root.show-date: Rectangle {
-                    height: 24px;
+                // bottom bar: date + translator / system / calendar
+                Rectangle {
+                    height: 34px;
                     opacity: Motion.shown ? 1 : 0;
                     animate opacity { duration: 280ms; delay: 240ms; easing: ease-out; }
-                    Glyph { x: 0; width: 24px; text: "\u{E70E}"; color: Theme.muted; font-size: 12px; }
+                    Glyph { x: 0; width: 22px; height: parent.height; text: "\u{E70E}"; color: Theme.muted; font-size: 12px; }
                     Text {
-                        x: 30px;
+                        x: 26px;
+                        width: parent.width - 26px - 118px;
                         height: parent.height;
                         vertical-alignment: center;
                         text: root.date-text;
                         font-size: 12px;
                         color: Theme.text;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        x: parent.width - 114px;
+                        width: 114px;
+                        height: parent.height;
+                        spacing: 6px;
+                        RoundButton { glyph: "\u{E7C2}"; clicked => { root.page = 3; } }
+                        RoundButton { glyph: "\u{E9D9}"; clicked => { root.page = 4; } }
+                        RoundButton { glyph: "\u{E787}"; clicked => { root.cal-today(); root.page = 5; } }
                     }
                 }
             }
         }
 
-        // ---------------- EDIT PAGE ----------------
-        Rectangle {
-            x: root.page == 1 ? 0px : 60px;
+        // ---------------- 1: CUSTOMIZE ----------------
+        PageFrame {
+            index: 1;
+            current: root.page;
             width: parent.width;
             height: parent.height;
-            opacity: root.page == 1 ? 1 : 0;
-            visible: self.opacity > 0.01;
-            animate x { duration: 300ms; easing: Theme.smooth; }
-            animate opacity { duration: 220ms; }
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 12px;
+                spacing: 10px;
 
-                HorizontalLayout {
-                    height: 34px;
-                    spacing: 10px;
-                    RoundButton { glyph: "\u{E72B}"; clicked => { root.page = 0; } }
-                    Text {
-                        text: "Customize";
-                        font-size: 16px;
-                        font-weight: 600;
-                        color: Theme.text;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                }
+                PageHeader { title: "Customize"; back => { root.page = 0; } }
 
                 Hero {
                     editable: true;
@@ -518,58 +718,439 @@ export component Sidebar inherits Window {
                     overflow: elide;
                 }
 
+                Field {
+                    label: "Name";
+                    text <=> root.username;
+                    edited(t) => { root.username-changed(t); }
+                }
+
+                NavRow { glyph: "\u{E8FD}"; text: "Edit quick tiles"; clicked => { root.page = 2; } }
+                NavRow { glyph: "\u{E71D}"; text: "Launcher buttons"; clicked => { root.page = 6; } }
+
+                Text { text: "Sections"; font-size: 11px; color: Theme.muted; height: 14px; }
+                SwitchRow { text: "Volume slider"; on: root.show-volume; toggled => { root.section-toggled("volume"); } }
+                SwitchRow { text: "Notifications"; on: root.show-notifs; toggled => { root.section-toggled("notifs"); } }
+
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---------------- 2: QUICK TILE EDITOR ----------------
+        PageFrame {
+            index: 2;
+            current: root.page;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                PageHeader { title: "Quick tiles"; back => { root.page = 1; } }
+                Text {
+                    height: 14px;
+                    text: "Drag tiles between Active and Available. Drop to place.";
+                    font-size: 10px;
+                    color: Theme.muted;
+                }
+
+                editor := Rectangle {
+                    vertical-stretch: 1;
+                    property <length> tw: (self.width - 8px) / 2;
+                    property <length> zone-a-y: 22px;
+                    property <length> zone-a-h: Math.max(Math.ceil(root.edit-active.length / 2), 1) * 58px - 8px;
+                    property <length> label-b-y: zone-a-y + zone-a-h + 18px;
+                    property <length> zone-b-y: label-b-y + 22px;
+
+                    function slot(zone-y: length, n: int) -> float {
+                        return Math.min(Math.max(Math.floor((root.drag-y - zone-y) / 58px) * 2 + (root.drag-x > self.width / 2 ? 1 : 0), 0), n);
+                    }
+
+                    Text { x: 4px; y: 0px; text: "Active"; font-size: 11px; color: Theme.muted; }
+                    Rectangle {
+                        y: zone-a-y - 6px;
+                        height: zone-a-h + 12px;
+                        border-radius: 24px;
+                        background: Theme.container-dim;
+                    }
+                    Text { x: 4px; y: label-b-y; text: "Available"; font-size: 11px; color: Theme.muted; }
+                    Rectangle {
+                        y: zone-b-y - 6px;
+                        height: 190px;
+                        border-radius: 24px;
+                        background: (root.drag-id != "" && root.drag-y >= label-b-y - 8px) ? #ffffff14 : Theme.container-dim;
+                        animate background { duration: 150ms; }
+                    }
+
+                    for t[i] in root.edit-active: EditTile {
+                        data: t;
+                        width: editor.tw;
+                        x: Math.mod(i, 2) * (editor.tw + 8px);
+                        y: editor.zone-a-y + Math.floor(i / 2) * 58px;
+                        ghost: root.drag-id == t.id;
+                        drag-start => { root.drag-id = t.id; root.drag-title = t.title; root.drag-glyph = t.glyph; }
+                        drag-move(px, py) => { root.drag-x = px; root.drag-y = py; }
+                        drag-end => { root.finish-drag(); }
+                    }
+                    for t[i] in root.edit-avail: EditTile {
+                        data: t;
+                        width: editor.tw;
+                        x: Math.mod(i, 2) * (editor.tw + 8px);
+                        y: editor.zone-b-y + Math.floor(i / 2) * 58px;
+                        ghost: root.drag-id == t.id;
+                        drag-start => { root.drag-id = t.id; root.drag-title = t.title; root.drag-glyph = t.glyph; }
+                        drag-move(px, py) => { root.drag-x = px; root.drag-y = py; }
+                        drag-end => { root.finish-drag(); }
+                    }
+
+                    // drop indicator
+                    if root.drag-id != "" && root.drag-y < editor.label-b-y - 8px: Rectangle {
+                        property <float> idx: editor.slot(editor.zone-a-y, root.edit-active.length);
+                        x: Math.mod(idx, 2) * (editor.tw + 8px);
+                        y: editor.zone-a-y + Math.floor(idx / 2) * 58px;
+                        width: editor.tw;
+                        height: 50px;
+                        border-radius: 25px;
+                        border-width: 2px;
+                        border-color: Theme.primary;
+                        background: transparent;
+                    }
+
+                    // floating tile under the cursor
+                    if root.drag-id != "": Rectangle {
+                        x: Math.min(Math.max(root.drag-x - self.width / 2, 0px), editor.width - self.width);
+                        y: root.drag-y - 25px;
+                        width: editor.tw;
+                        height: 50px;
+                        border-radius: 25px;
+                        background: Theme.primary;
+                        opacity: 0.92;
+                        Glyph { x: 7px; width: 36px; height: parent.height; text: root.drag-glyph; color: Theme.on-primary; }
+                        Text {
+                            x: 52px;
+                            width: parent.width - 58px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: root.drag-title;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Theme.on-primary;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------- 3: TRANSLATOR ----------------
+        PageFrame {
+            index: 3;
+            current: root.page;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                PageHeader { title: "Translator"; back => { root.page = 0; } }
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 6px;
+                    Chip { text: "Gemini"; on: root.tr-engine == 0; clicked => { root.tr-engine = 0; root.tr-settings-changed(); } }
+                    Chip { text: "MyMemory"; on: root.tr-engine == 1; clicked => { root.tr-engine = 1; root.tr-settings-changed(); } }
+                    Chip { text: root.tr-settings ? "Hide settings" : "Settings"; clicked => { root.tr-settings = !root.tr-settings; } }
+                }
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 6px;
+                    Chip { text: root.tr-from-name; clicked => { root.tr-cycle(true, 1); } }
+                    RoundButton { height: 32px; glyph: "\u{E8AB}"; clicked => { root.tr-swap(); } }
+                    Chip { text: root.tr-to-name; clicked => { root.tr-cycle(false, 1); } }
+                }
+
                 Rectangle {
-                    height: 42px;
-                    border-radius: 21px;
+                    height: 104px;
+                    border-radius: 20px;
                     background: Theme.container;
-                    Text {
+                    if root.tr-input == "": Text {
                         x: 16px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text: "Name";
-                        font-size: 11px;
+                        y: 12px;
+                        text: "Type or paste text";
+                        font-size: 12px;
                         color: Theme.muted;
                     }
                     TextInput {
-                        x: 64px;
-                        width: parent.width - 80px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        single-line: true;
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 32px;
+                        height: parent.height - 24px;
+                        single-line: false;
+                        wrap: word-wrap;
                         font-size: 13px;
                         color: Theme.text;
                         selection-background-color: Theme.primary;
                         selection-foreground-color: Theme.on-primary;
-                        text <=> root.username;
-                        edited => { root.username-changed(self.text); }
+                        text <=> root.tr-input;
                     }
                 }
 
-                Text { text: "Show on panel"; font-size: 11px; color: Theme.muted; height: 14px; }
+                Rectangle {
+                    height: 40px;
+                    border-radius: tb.pressed ? 14px : 20px;
+                    background: root.tr-busy ? Theme.container-hi : Theme.primary;
+                    animate border-radius { duration: 150ms; easing: Theme.smooth; }
+                    animate background { duration: 180ms; }
+                    Text {
+                        text: root.tr-busy ? "Translating..." : "Translate";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: root.tr-busy ? Theme.muted : Theme.on-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    tb := TouchArea { enabled: !root.tr-busy; clicked => { root.tr-translate(); } }
+                }
+
+                Rectangle {
+                    height: 104px;
+                    border-radius: 20px;
+                    background: Theme.container;
+                    TextInput {
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 32px;
+                        height: parent.height - 24px;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                        color: Theme.text;
+                        selection-background-color: Theme.primary;
+                        selection-foreground-color: Theme.on-primary;
+                        text: root.tr-output;
+                    }
+                }
+
+                Text {
+                    text: root.tr-error;
+                    font-size: 10px;
+                    color: #ff9a8a;
+                    wrap: word-wrap;
+                    visible: root.tr-error != "";
+                }
+
+                if root.tr-settings: Field {
+                    label: "API key";
+                    secret: true;
+                    text <=> root.tr-key;
+                    edited(t) => { root.tr-settings-changed(); }
+                }
+                if root.tr-settings: Field {
+                    label: "Model";
+                    text <=> root.tr-model;
+                    edited(t) => { root.tr-settings-changed(); }
+                }
+                if root.tr-settings: Field {
+                    label: "Email";
+                    text <=> root.tr-email;
+                    edited(t) => { root.tr-settings-changed(); }
+                }
+                if root.tr-settings: Text {
+                    text: "Gemini needs an API key (Google AI Studio). Email is optional and raises the free MyMemory limit.";
+                    font-size: 10px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---------------- 4: SYSTEM ----------------
+        PageFrame {
+            index: 4;
+            current: root.page;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                PageHeader { title: "System"; back => { root.page = 0; } }
+
+                for m[i] in root.metrics: Rectangle {
+                    height: 80px;
+                    border-radius: 20px;
+                    background: Theme.container;
+
+                    Rectangle {
+                        x: 12px;
+                        y: 14px;
+                        width: 120px;
+                        height: 52px;
+                        border-radius: 8px;
+                        background: Theme.container-dim;
+                        clip: true;
+                        for b[j] in m.bars: Rectangle {
+                            x: j * 3px;
+                            width: 2px;
+                            height: Math.max(b, 0.02) * 52px;
+                            y: 52px - self.height;
+                            background: m.color;
+                        }
+                    }
+                    Text { x: 146px; y: 12px; text: m.name; font-size: 13px; font-weight: 600; color: Theme.text; }
+                    Text { x: 146px; y: 30px; width: parent.width - 156px; text: m.sub; font-size: 10px; color: Theme.muted; overflow: elide; }
+                    Text { x: 146px; y: 46px; text: m.value; font-size: 16px; font-weight: 600; color: m.color; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---------------- 5: CALENDAR ----------------
+        PageFrame {
+            index: 5;
+            current: root.page;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                PageHeader { title: "Calendar"; back => { root.page = 0; } }
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 6px;
+                    RoundButton { glyph: "\u{E76B}"; clicked => { root.cal-shift(-1); } }
+                    Text {
+                        horizontal-stretch: 1;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        text: root.cal-title;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    RoundButton { glyph: "\u{E76C}"; clicked => { root.cal-shift(1); } }
+                    Chip { width: 60px; text: "Today"; clicked => { root.cal-today(); } }
+                }
+
+                cal := Rectangle {
+                    height: 30px + 6 * 44px;
+                    property <length> cw: self.width / 7;
+                    for d[i] in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]: Text {
+                        x: i * cal.cw;
+                        width: cal.cw;
+                        height: 30px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        text: d;
+                        font-size: 11px;
+                        color: Theme.muted;
+                    }
+                    for c[i] in root.cal-cells: Rectangle {
+                        x: Math.mod(i, 7) * cal.cw;
+                        y: 30px + Math.floor(i / 7) * 44px;
+                        width: cal.cw;
+                        height: 44px;
+                        Rectangle {
+                            x: (parent.width - 36px) / 2;
+                            y: 4px;
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 18px;
+                            background: c.today ? Theme.primary : transparent;
+                        }
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            text: c.day;
+                            font-size: 13px;
+                            font-weight: c.today ? 600 : 400;
+                            color: c.today ? Theme.on-primary : (c.cur ? Theme.text : Theme.muted);
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---------------- 6: LAUNCHERS ----------------
+        PageFrame {
+            index: 6;
+            current: root.page;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                PageHeader { title: "Launcher buttons"; back => { root.page = 1; } }
+
+                Text { text: "Your launchers (off until you drag them into Active tiles)"; font-size: 10px; color: Theme.muted; height: 14px; wrap: word-wrap; }
 
                 Flickable {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 6px;
-                        for f[i] in root.features: Rectangle {
-                            height: 42px;
-                            border-radius: 21px;
+                        for l[i] in root.launchers: Rectangle {
+                            height: 46px;
+                            border-radius: 23px;
                             background: Theme.container;
-                            Text {
-                                x: 16px;
-                                height: parent.height;
-                                vertical-alignment: center;
-                                text: f.label;
-                                font-size: 12px;
-                                color: Theme.text;
-                            }
-                            Switch {
-                                x: parent.width - self.width - 10px;
-                                y: (parent.height - self.height) / 2;
-                                on: f.on;
-                                toggled => { root.feature-toggled(f.id); }
+                            Text { x: 16px; y: 7px; width: parent.width - 70px; text: l.name; font-size: 12px; font-weight: 500; color: Theme.text; overflow: elide; }
+                            Text { x: 16px; y: 24px; width: parent.width - 70px; text: l.kind + "  " + l.target; font-size: 9px; color: Theme.muted; overflow: elide; }
+                            RoundButton {
+                                x: parent.width - self.width - 6px;
+                                y: 6px;
+                                glyph: "\u{E74D}";
+                                fill: Theme.container-hi;
+                                clicked => { root.launcher-delete(l.id); }
                             }
                         }
+                    }
+                }
+
+                Field { label: "Name"; text <=> root.lf-name; }
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 6px;
+                    Chip { text: "App"; on: root.lf-kind == 0; clicked => { root.lf-kind = 0; } }
+                    Chip { text: "Folder"; on: root.lf-kind == 1; clicked => { root.lf-kind = 1; } }
+                    Chip { text: "Website"; on: root.lf-kind == 2; clicked => { root.lf-kind = 2; } }
+                    Chip { text: "Roblox"; on: root.lf-kind == 3; clicked => { root.lf-kind = 3; } }
+                }
+
+                Field { label: root.lf-kind == 3 ? "Game" : "Target"; text <=> root.lf-target; }
+
+                Text {
+                    wrap: word-wrap;
+                    font-size: 10px;
+                    color: root.status != "" ? Theme.primary : Theme.muted;
+                    text: root.status != "" ? root.status : (root.lf-kind == 0 ? "Pick an .exe or shortcut with Browse." : (root.lf-kind == 1 ? "Pick a folder, or type a path like shell:Downloads" : (root.lf-kind == 2 ? "Full link, e.g. https://youtube.com" : "Paste the game link or its number. Opens through Roblox.")));
+                }
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    if root.lf-kind < 2: Chip { text: "Browse"; clicked => { root.browse(root.lf-kind); } }
+                    Rectangle {
+                        border-radius: ab.pressed ? 12px : 18px;
+                        background: Theme.primary;
+                        animate border-radius { duration: 150ms; easing: Theme.smooth; }
+                        Text { text: "Add launcher"; font-size: 12px; font-weight: 600; color: Theme.on-primary; horizontal-alignment: center; vertical-alignment: center; }
+                        ab := TouchArea { clicked => { root.launcher-add(root.lf-name, root.lf-kind, root.lf-target); } }
                     }
                 }
             }

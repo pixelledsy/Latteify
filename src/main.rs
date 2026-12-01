@@ -2,11 +2,12 @@
 
 use image::imageops::FilterType;
 use slint::{
-    ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
+    Color, ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
     SharedPixelBuffer, Timer, TimerMode, VecModel,
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ use std::{
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{BOOL, POINT, RECT},
+        Foundation::{BOOL, HWND, POINT, RECT},
         Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn},
         Media::Audio::{
             eCapture, eMultimedia, eRender, EDataFlow, Endpoints::IAudioEndpointVolume,
@@ -25,12 +26,16 @@ use windows::{
         },
         System::{
             Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
-            SystemInformation::{GetLocalTime, GetTickCount64},
+            Performance::{
+                PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+                PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
+            },
+            SystemInformation::{GetLocalTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{GetCurrentProcess, SetProcessWorkingSetSize},
         },
         UI::{
             HiDpi::GetDpiForSystem,
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
                 SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
                 QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -39,29 +44,65 @@ use windows::{
         },
     },
 };
-use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+use winreg::{
+    enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    RegKey,
+};
 
 slint::include_modules!();
 
+// ============================================================ constants
+
+const BUILTIN: [&str; 6] = ["bluetooth", "mic", "output", "night", "dark", "game"];
+
+const LANGS: [(&str, &str); 14] = [
+    ("English", "en"),
+    ("Indonesian", "id"),
+    ("Japanese", "ja"),
+    ("Korean", "ko"),
+    ("Chinese", "zh-CN"),
+    ("Spanish", "es"),
+    ("French", "fr"),
+    ("German", "de"),
+    ("Portuguese", "pt"),
+    ("Russian", "ru"),
+    ("Arabic", "ar"),
+    ("Thai", "th"),
+    ("Vietnamese", "vi"),
+    ("Hindi", "hi"),
+];
+
+const DAYS: [&str; 7] = [
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+];
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+
 // ============================================================ config
 
-const FEATURES: [(&str, &str); 10] = [
-    ("bluetooth", "Bluetooth"),
-    ("mic", "Audio input"),
-    ("output", "Audio output"),
-    ("night", "Night Light"),
-    ("dark", "Dark Mode"),
-    ("game", "Game Mode"),
-    ("network", "Network"),
-    ("volume", "Volume slider"),
-    ("notifs", "Notifications"),
-    ("date", "Date line"),
-];
+#[derive(Clone)]
+struct Launcher {
+    id: String,
+    kind: i32, // 0 app, 1 folder, 2 website, 3 roblox
+    name: String,
+    target: String,
+}
 
 struct Config {
     name: String,
-    on: [bool; 10],
     game: bool, // Game Mode: hot corner disabled
+    show_volume: bool,
+    show_notifs: bool,
+    layout: Vec<String>, // ordered ids of active quick tiles
+    launchers: Vec<Launcher>,
+    tr_engine: i32, // 0 gemini, 1 mymemory
+    tr_key: String,
+    tr_model: String,
+    tr_email: String,
+    tr_from: usize, // 0 = auto, else 1..=14
+    tr_to: usize,   // 1..=14
 }
 
 fn data_dir() -> PathBuf {
@@ -71,52 +112,88 @@ fn data_dir() -> PathBuf {
     d
 }
 
+fn clean(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], " ")
+}
+
 impl Config {
     fn load() -> (Config, bool) {
         let mut c = Config {
             name: std::env::var("USERNAME").unwrap_or_else(|_| "user".into()),
-            on: [true; 10],
             game: false,
+            show_volume: true,
+            show_notifs: true,
+            layout: BUILTIN.iter().map(|s| s.to_string()).collect(),
+            launchers: vec![],
+            tr_engine: 0,
+            tr_key: String::new(),
+            tr_model: "gemini-4-hydrogen".into(),
+            tr_email: String::new(),
+            tr_from: 0,
+            tr_to: 2,
         };
         let Ok(txt) = fs::read_to_string(data_dir().join("config.txt")) else {
             return (c, true);
         };
         for line in txt.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                match k {
-                    "name" => c.name = v.to_string(),
-                    "game" => c.game = v == "1",
-                    _ => {
-                        if let Some(id) = k.strip_prefix("f.") {
-                            if let Some(i) = FEATURES.iter().position(|f| f.0 == id) {
-                                c.on[i] = v == "1";
-                            }
-                        }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k {
+                "name" => c.name = v.to_string(),
+                "game" => c.game = v == "1",
+                "vol" => c.show_volume = v == "1",
+                "notifs" => c.show_notifs = v == "1",
+                "layout" => {
+                    c.layout = v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+                }
+                "launch" => {
+                    let p: Vec<&str> = v.split('\t').collect();
+                    if p.len() == 4 {
+                        c.launchers.push(Launcher {
+                            id: p[0].into(),
+                            kind: p[1].parse().unwrap_or(0),
+                            name: p[2].into(),
+                            target: p[3].into(),
+                        });
                     }
                 }
+                "tr_engine" => c.tr_engine = v.parse().unwrap_or(0),
+                "tr_key" => c.tr_key = v.to_string(),
+                "tr_model" => {
+                    if !v.trim().is_empty() {
+                        c.tr_model = v.to_string()
+                    }
+                }
+                "tr_email" => c.tr_email = v.to_string(),
+                "tr_from" => c.tr_from = v.parse::<usize>().unwrap_or(0).min(14),
+                "tr_to" => c.tr_to = v.parse::<usize>().unwrap_or(2).clamp(1, 14),
+                _ => {}
             }
         }
         (c, false)
     }
 
     fn save(&self) {
-        let mut s = format!(
-            "name={}\ngame={}\n",
-            self.name.replace('\n', " "),
-            self.game as u8
-        );
-        for (i, f) in FEATURES.iter().enumerate() {
-            s.push_str(&format!("f.{}={}\n", f.0, self.on[i] as u8));
+        let mut s = String::new();
+        s.push_str(&format!("name={}\n", clean(&self.name)));
+        s.push_str(&format!("game={}\n", self.game as u8));
+        s.push_str(&format!("vol={}\n", self.show_volume as u8));
+        s.push_str(&format!("notifs={}\n", self.show_notifs as u8));
+        s.push_str(&format!("layout={}\n", self.layout.join(",")));
+        for l in &self.launchers {
+            s.push_str(&format!(
+                "launch={}\t{}\t{}\t{}\n",
+                l.id,
+                l.kind,
+                clean(&l.name),
+                clean(&l.target)
+            ));
         }
+        s.push_str(&format!("tr_engine={}\n", self.tr_engine));
+        s.push_str(&format!("tr_key={}\n", clean(&self.tr_key)));
+        s.push_str(&format!("tr_model={}\n", clean(&self.tr_model)));
+        s.push_str(&format!("tr_email={}\n", clean(&self.tr_email)));
+        s.push_str(&format!("tr_from={}\ntr_to={}\n", self.tr_from, self.tr_to));
         let _ = fs::write(data_dir().join("config.txt"), s);
-    }
-
-    fn has(&self, id: &str) -> bool {
-        FEATURES
-            .iter()
-            .position(|f| f.0 == id)
-            .map(|i| self.on[i])
-            .unwrap_or(false)
     }
 }
 
@@ -187,7 +264,6 @@ fn fullscreen_busy() -> bool {
 }
 
 /// Drops the working set so Task Manager shows the real idle cost.
-/// Pages are loaded back from RAM/cache on demand the next time the panel opens.
 fn trim_memory() {
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
@@ -209,14 +285,12 @@ fn greeting_text(name: &str) -> String {
     format!("{part}, {name}")
 }
 
+fn today() -> (i32, u32, u32) {
+    let t = unsafe { GetLocalTime() };
+    (t.wYear as i32, t.wMonth as u32, t.wDay as u32)
+}
+
 fn date_text() -> String {
-    const DAYS: [&str; 7] = [
-        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August", "September",
-        "October", "November", "December",
-    ];
     let t = unsafe { GetLocalTime() };
     format!(
         "{}, {} {}",
@@ -228,6 +302,385 @@ fn date_text() -> String {
 
 fn open_settings(uri: &str) {
     let _ = Command::new("explorer.exe").arg(uri).spawn();
+}
+
+// ============================================================ launchers
+
+fn kind_label(k: i32) -> &'static str {
+    match k {
+        0 => "App",
+        1 => "Folder",
+        2 => "Website",
+        _ => "Roblox",
+    }
+}
+
+fn kind_glyph(k: i32) -> &'static str {
+    match k {
+        0 => "\u{E71D}",
+        1 => "\u{E8B7}",
+        2 => "\u{E774}",
+        _ => "\u{E7FC}",
+    }
+}
+
+/// Accepts a plain place id or a full roblox.com/games/<id>/... link.
+fn roblox_id(s: &str) -> String {
+    let s = s.trim();
+    if let Some(pos) = s.find("games/") {
+        let d: String = s[pos + 6..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !d.is_empty() {
+            return d;
+        }
+    }
+    s.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
+fn launch(l: &Launcher) {
+    let target = if l.kind == 3 {
+        format!("https://www.roblox.com/games/start?placeId={}", roblox_id(&l.target))
+    } else {
+        l.target.trim().to_string()
+    };
+    if !target.is_empty() {
+        let _ = Command::new("explorer.exe").arg(target).spawn();
+    }
+}
+
+// ============================================================ translator
+
+fn lang_from(i: usize) -> (String, String) {
+    if i == 0 {
+        ("Auto-detect".into(), String::new())
+    } else {
+        let l = LANGS[(i - 1).min(13)];
+        (l.0.into(), l.1.into())
+    }
+}
+
+fn split_chunks(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for piece in text.split_inclusive(|c| c == '\n' || c == '.' || c == '!' || c == '?') {
+        if cur.len() + piece.len() > max && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        if piece.len() > max {
+            for ch in piece.chars() {
+                if cur.len() + ch.len_utf8() > max {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.push(ch);
+            }
+        } else {
+            cur.push_str(piece);
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn gemini(key: &str, model: &str, from_name: &str, to_name: &str, text: &str) -> Result<String, String> {
+    if key.trim().is_empty() {
+        return Err("Paste your Gemini API key in Settings first.".into());
+    }
+    let model = if model.trim().is_empty() { "gemini-4-hydrogen" } else { model.trim() };
+    let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+    let sys = if from_name == "Auto-detect" {
+        format!("You are a translation engine. Detect the source language and translate the user's text into {to_name}. Reply with the translation only, no notes.")
+    } else {
+        format!("You are a translation engine. Translate the user's text from {from_name} into {to_name}. Reply with the translation only, no notes.")
+    };
+    let body = serde_json::json!({
+        "systemInstruction": { "parts": [ { "text": sys } ] },
+        "contents": [ { "role": "user", "parts": [ { "text": text } ] } ],
+        "generationConfig": { "temperature": 0.2 }
+    });
+    let resp = ureq::post(&url)
+        .set("x-goog-api-key", key.trim())
+        .timeout(Duration::from_secs(30))
+        .send_json(body);
+    match resp {
+        Ok(r) => {
+            let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
+            let out: String = v["candidates"][0]["content"]["parts"]
+                .as_array()
+                .map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect())
+                .unwrap_or_default();
+            if out.trim().is_empty() {
+                Err("Gemini returned no text (the request may have been blocked).".into())
+            } else {
+                Ok(out.trim().to_string())
+            }
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(|s| s.to_string()))
+                .unwrap_or(body);
+            let msg: String = msg.chars().take(180).collect();
+            Err(format!("Gemini error {code}: {msg}"))
+        }
+        Err(e) => Err(format!("Network error: {e}")),
+    }
+}
+
+fn mymemory(email: &str, from_code: &str, to_code: &str, text: &str) -> Result<String, String> {
+    let pair = format!("{}|{}", if from_code.is_empty() { "Autodetect" } else { from_code }, to_code);
+    let mut out = Vec::new();
+    for chunk in split_chunks(text, 450) {
+        let mut req = ureq::get("https://api.mymemory.translated.net/get")
+            .query("q", &chunk)
+            .query("langpair", &pair)
+            .timeout(Duration::from_secs(20));
+        if !email.trim().is_empty() {
+            req = req.query("de", email.trim());
+        }
+        let v: serde_json::Value = req
+            .call()
+            .map_err(|e| format!("MyMemory error: {e}"))?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        let t = v["responseData"]["translatedText"].as_str().unwrap_or("").to_string();
+        if t.to_uppercase().contains("MYMEMORY WARNING") {
+            return Err("MyMemory daily limit reached. Add an email in Settings or try later.".into());
+        }
+        out.push(t);
+    }
+    Ok(out.join(" ").trim().to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn translate(
+    engine: i32,
+    key: &str,
+    model: &str,
+    email: &str,
+    from: &(String, String),
+    to: &(String, String),
+    text: &str,
+) -> Result<String, String> {
+    if engine == 0 {
+        gemini(key, model, &from.0, &to.0, text)
+    } else {
+        mymemory(email, &from.1, &to.1, text)
+    }
+}
+
+// ============================================================ calendar
+
+fn is_leap(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+fn dim(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if is_leap(y) {
+                29
+            } else {
+                28
+            }
+        }
+    }
+}
+
+/// 0 = Sunday
+fn weekday(y: i32, m: u32, d: u32) -> u32 {
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let yy = if m < 3 { y - 1 } else { y };
+    ((yy + yy / 4 - yy / 100 + yy / 400 + t[(m - 1) as usize] + d as i32).rem_euclid(7)) as u32
+}
+
+fn set_cal(ui: &Sidebar, ym: (i32, u32)) {
+    let (y, m) = ym;
+    let (ty, tm, td) = today();
+    let lead = ((weekday(y, m, 1) + 6) % 7) as i32; // Monday first
+    let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+    let prev_days = dim(py, pm) as i32;
+    let cur_days = dim(y, m) as i32;
+    let mut cells = Vec::with_capacity(42);
+    for i in 0..42i32 {
+        let d = i - lead + 1;
+        let cell = if d < 1 {
+            CalCell { day: (prev_days + d).to_string().into(), cur: false, today: false }
+        } else if d > cur_days {
+            CalCell { day: (d - cur_days).to_string().into(), cur: false, today: false }
+        } else {
+            CalCell {
+                day: d.to_string().into(),
+                cur: true,
+                today: y == ty && m == tm && d as u32 == td,
+            }
+        };
+        cells.push(cell);
+    }
+    ui.set_cal_title(format!("{} {}", MONTHS[(m - 1) as usize], y).into());
+    ui.set_cal_cells(ModelRc::new(VecModel::from(cells)));
+}
+
+// ============================================================ system viewer (PDH)
+
+fn pdh_sum(c: isize) -> Option<f64> {
+    if c == 0 {
+        return None;
+    }
+    unsafe {
+        let mut size = 0u32;
+        let mut count = 0u32;
+        let st = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, None);
+        if st as u32 != PDH_MORE_DATA as u32 || size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u64; (size as usize + 7) / 8];
+        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        let st = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items));
+        if st != 0 {
+            return None;
+        }
+        let mut total = 0.0;
+        for i in 0..count as usize {
+            let it = &*items.add(i);
+            if it.FmtValue.CStatus <= 1 {
+                total += it.FmtValue.Anonymous.doubleValue;
+            }
+        }
+        Some(total)
+    }
+}
+
+struct Perf {
+    q: isize,
+    cpu: isize,
+    disk: isize,
+    net: isize,
+    gpu: isize,
+    hist: Vec<VecDeque<f32>>,
+    net_peak: f64,
+    mhz: u32,
+}
+
+impl Perf {
+    fn new() -> Option<Perf> {
+        unsafe {
+            let mut q = 0isize;
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut q) != 0 {
+                return None;
+            }
+            let add = |p: PCWSTR| -> isize {
+                let mut c = 0isize;
+                if PdhAddEnglishCounterW(q, p, 0, &mut c) != 0 {
+                    0
+                } else {
+                    c
+                }
+            };
+            let cpu = add(w!("\\Processor(_Total)\\% Processor Time"));
+            let disk = add(w!("\\PhysicalDisk(_Total)\\% Idle Time"));
+            let net = add(w!("\\Network Interface(*)\\Bytes Total/sec"));
+            let gpu = add(w!("\\GPU Engine(*engtype_3D)\\Utilization Percentage"));
+            let _ = PdhCollectQueryData(q);
+            let mhz = RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+                .and_then(|k| k.get_value::<u32, _>("~MHz"))
+                .unwrap_or(0);
+            Some(Perf {
+                q,
+                cpu,
+                disk,
+                net,
+                gpu,
+                hist: (0..5).map(|_| VecDeque::new()).collect(),
+                net_peak: 125_000.0,
+                mhz,
+            })
+        }
+    }
+
+    fn sample(&mut self) -> Vec<Metric> {
+        unsafe {
+            let _ = PdhCollectQueryData(self.q);
+        }
+        let cpu = pdh_sum(self.cpu).map(|v| v.clamp(0.0, 100.0));
+        let disk = pdh_sum(self.disk).map(|v| (100.0 - v).clamp(0.0, 100.0));
+        let net = pdh_sum(self.net).map(|v| v.max(0.0));
+        let gpu = pdh_sum(self.gpu).map(|v| v.clamp(0.0, 100.0));
+        let mut m = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = GlobalMemoryStatusEx(&mut m);
+        }
+        let mem_pct = m.dwMemoryLoad as f32;
+        let gb = |b: u64| b as f64 / 1_073_741_824.0;
+        let used = gb(m.ullTotalPhys.saturating_sub(m.ullAvailPhys));
+        let total = gb(m.ullTotalPhys);
+
+        self.net_peak = (self.net_peak * 0.97).max(net.unwrap_or(0.0)).max(125_000.0);
+        let vals = [
+            cpu.unwrap_or(0.0) as f32 / 100.0,
+            mem_pct / 100.0,
+            disk.unwrap_or(0.0) as f32 / 100.0,
+            (net.unwrap_or(0.0) / self.net_peak) as f32,
+            gpu.unwrap_or(0.0) as f32 / 100.0,
+        ];
+        for (i, v) in vals.iter().enumerate() {
+            let h = &mut self.hist[i];
+            h.push_back(*v);
+            while h.len() > 40 {
+                h.pop_front();
+            }
+        }
+        let bars = |i: usize| -> ModelRc<f32> {
+            let mut v: Vec<f32> = vec![0.0; 40 - self.hist[i].len()];
+            v.extend(self.hist[i].iter().copied());
+            ModelRc::new(VecModel::from(v))
+        };
+        let pct = |v: Option<f64>| match v {
+            Some(x) => format!("{:.0}%", x),
+            None => "n/a".to_string(),
+        };
+        let bits = net.unwrap_or(0.0) * 8.0;
+        let net_txt = if net.is_none() {
+            "n/a".to_string()
+        } else if bits >= 1_000_000.0 {
+            format!("{:.1} Mbps", bits / 1_000_000.0)
+        } else {
+            format!("{:.0} Kbps", bits / 1000.0)
+        };
+        let mk = |name: &str, sub: String, value: String, c: Color, b: ModelRc<f32>| Metric {
+            name: name.into(),
+            sub: sub.into(),
+            value: value.into(),
+            color: c,
+            bars: b,
+        };
+        vec![
+            mk(
+                "CPU",
+                if self.mhz > 0 { format!("Base {:.2} GHz", self.mhz as f64 / 1000.0) } else { "Processor".into() },
+                pct(cpu),
+                Color::from_rgb_u8(127, 180, 255),
+                bars(0),
+            ),
+            mk(
+                "Memory",
+                format!("{:.1} / {:.1} GB", used, total),
+                format!("{:.0}%", mem_pct),
+                Color::from_rgb_u8(199, 155, 255),
+                bars(1),
+            ),
+            mk("Disk", "Active time".into(), pct(disk), Color::from_rgb_u8(143, 214, 148), bars(2)),
+            mk("Network", "Send + receive".into(), net_txt, Color::from_rgb_u8(255, 176, 103), bars(3)),
+            mk("GPU", "3D engine".into(), pct(gpu), Color::from_rgb_u8(106, 209, 209), bars(4)),
+        ]
+    }
 }
 
 // ============================================================ images
@@ -272,7 +725,6 @@ fn process_banner(src: &Path) -> Result<(), String> {
     if !(1.5..=2.5).contains(&ar) || img.width() < 1000 {
         return Err("Banner must be a desktop-sized photo (16:9 or 16:10).".into());
     }
-    // Stored at panel size (small!) instead of keeping a multi-megabyte image in RAM.
     let mut out = img.resize_to_fill(696, 232, FilterType::CatmullRom).to_rgba8();
     round_corners(&mut out, 40.0);
     out.save(data_dir().join("banner.png")).map_err(|e| e.to_string())
@@ -289,15 +741,95 @@ fn process_pfp(src: &Path) -> Result<(), String> {
     out.save(data_dir().join("pfp.png")).map_err(|e| e.to_string())
 }
 
-fn pick_file(ui: &Sidebar, busy: &Cell<bool>) -> Option<PathBuf> {
+fn dialog_guard<T>(ui: &Sidebar, busy: &Cell<bool>, f: impl FnOnce() -> T) -> T {
     busy.set(true);
     ui.set_pinned(false); // so the dialog isn't hidden behind the always-on-top panel
-    let r = rfd::FileDialog::new()
-        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-        .pick_file();
+    let r = f();
     ui.set_pinned(true);
     busy.set(false);
     r
+}
+
+fn pick_image(ui: &Sidebar, busy: &Cell<bool>) -> Option<PathBuf> {
+    dialog_guard(ui, busy, || {
+        rfd::FileDialog::new()
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+            .pick_file()
+    })
+}
+
+// ============================================================ tiles
+
+fn plain_tile(id: &str, cfg: &Config) -> Option<TileData> {
+    let (glyph, title, sub): (String, String, String) = match id {
+        "bluetooth" => ("\u{E702}".into(), "Bluetooth".into(), "Quick tile".into()),
+        "mic" => ("\u{E720}".into(), "Audio input".into(), "Quick tile".into()),
+        "output" => ("\u{E767}".into(), "Audio output".into(), "Quick tile".into()),
+        "night" => ("\u{E706}".into(), "Night Light".into(), "Quick tile".into()),
+        "dark" => ("\u{E708}".into(), "Dark Mode".into(), "Quick tile".into()),
+        "game" => ("\u{E7FC}".into(), "Game Mode".into(), "Quick tile".into()),
+        _ => {
+            let l = cfg.launchers.iter().find(|l| l.id == id)?;
+            (kind_glyph(l.kind).into(), l.name.clone(), kind_label(l.kind).into())
+        }
+    };
+    Some(TileData {
+        id: id.into(),
+        glyph: glyph.into(),
+        title: title.into(),
+        subtitle: sub.into(),
+        active: false,
+        dim: false,
+    })
+}
+
+fn all_ids(cfg: &Config) -> Vec<String> {
+    let mut v: Vec<String> = BUILTIN.iter().map(|s| s.to_string()).collect();
+    v.extend(cfg.launchers.iter().map(|l| l.id.clone()));
+    v
+}
+
+fn build_tiles(cfg: &Config) -> Vec<TileData> {
+    let dark = is_dark();
+    let out_muted = get_mute(eRender);
+    let in_muted = get_mute(eCapture);
+    let mk = |id: &str, glyph: &str, title: &str, sub: &str, active: bool, dim: bool| TileData {
+        id: id.into(),
+        glyph: glyph.into(),
+        title: title.into(),
+        subtitle: sub.into(),
+        active,
+        dim,
+    };
+    cfg.layout
+        .iter()
+        .filter_map(|id| match id.as_str() {
+            "bluetooth" => Some(mk("bluetooth", "\u{E702}", "Bluetooth", "Open settings", false, true)),
+            "mic" => Some(mk("mic", "\u{E720}", "Audio input", if in_muted { "Muted" } else { "On" }, !in_muted, false)),
+            "output" => Some(mk("output", "\u{E767}", "Audio output", if out_muted { "Muted" } else { "Default device" }, !out_muted, false)),
+            "night" => Some(mk("night", "\u{E706}", "Night Light", "Open settings", false, false)),
+            "dark" => Some(mk("dark", "\u{E708}", "Dark Mode", if dark { "Dark" } else { "Light" }, dark, false)),
+            "game" => Some(mk("game", "\u{E7FC}", "Game Mode", if cfg.game { "Corner off" } else { "Corner on" }, cfg.game, false)),
+            other => cfg
+                .launchers
+                .iter()
+                .find(|l| l.id == other)
+                .map(|l| mk(&l.id, kind_glyph(l.kind), &l.name, kind_label(l.kind), false, false)),
+        })
+        .collect()
+}
+
+fn sync_tiles(m: &VecModel<TileData>, new: Vec<TileData>) {
+    let same = m.row_count() == new.len()
+        && (0..new.len()).all(|i| m.row_data(i).map(|r| r.id == new[i].id).unwrap_or(false));
+    if same {
+        // update in place so colour/shape transitions animate
+        for (i, t) in new.into_iter().enumerate() {
+            m.set_row_data(i, t);
+        }
+    } else {
+        m.set_vec(new);
+    }
 }
 
 // ============================================================ app state
@@ -307,11 +839,16 @@ struct App {
     visible: bool,
     armed: bool,
     dwell: u8,
+    fg_seen: bool,
+    lost: u8,
     /// x, y, w, h (physical), off-screen x, dpi scale
     geo: (i32, i32, i32, i32, i32, f32),
     tiles: Rc<VecModel<TileData>>,
-    feats: Rc<VecModel<Feature>>,
+    edit_active: Rc<VecModel<TileData>>,
+    edit_avail: Rc<VecModel<TileData>>,
+    lrows: Rc<VecModel<LRow>>,
     notifs: Rc<VecModel<Notif>>,
+    cal: (i32, u32),
 }
 type Shared = Rc<RefCell<App>>;
 
@@ -346,54 +883,36 @@ fn compute_geo() -> (i32, i32, i32, i32, i32, f32) {
     (r.right - w - margin, r.top + margin, w, h, sw, dpi)
 }
 
-fn build_tiles(cfg: &Config) -> Vec<TileData> {
-    let dark = is_dark();
-    let out_muted = get_mute(eRender);
-    let in_muted = get_mute(eCapture);
-    let t = |id: &str, glyph: &str, title: &str, sub: &str, active: bool, dim: bool| TileData {
-        id: id.into(),
-        glyph: glyph.into(),
-        title: title.into(),
-        subtitle: sub.into(),
-        active,
-        dim,
-    };
-    let mut v = Vec::new();
-    if cfg.has("bluetooth") {
-        v.push(t("bluetooth", "\u{E702}", "Bluetooth", "Open settings", false, true));
-    }
-    if cfg.has("mic") {
-        v.push(t("mic", "\u{E720}", "Audio input", if in_muted { "Muted" } else { "On" }, !in_muted, false));
-    }
-    if cfg.has("output") {
-        v.push(t("output", "\u{E767}", "Audio output", if out_muted { "Muted" } else { "Default device" }, !out_muted, false));
-    }
-    if cfg.has("night") {
-        v.push(t("night", "\u{E706}", "Night Light", "Open settings", false, false));
-    }
-    if cfg.has("dark") {
-        v.push(t("dark", "\u{E708}", "Dark Mode", if dark { "Dark" } else { "Light" }, dark, false));
-    }
-    if cfg.has("game") {
-        v.push(t("game", "\u{E7FC}", "Game Mode", if cfg.game { "Corner off" } else { "Corner on" }, cfg.game, false));
-    }
-    if cfg.has("network") {
-        v.push(t("network", "\u{E774}", "Network", "Open settings", false, false));
-    }
-    v
+fn sync_editor(a: &App) {
+    let act: Vec<TileData> = a.cfg.layout.iter().filter_map(|id| plain_tile(id, &a.cfg)).collect();
+    let avail: Vec<TileData> = all_ids(&a.cfg)
+        .into_iter()
+        .filter(|id| !a.cfg.layout.contains(id))
+        .filter_map(|id| plain_tile(&id, &a.cfg))
+        .collect();
+    a.edit_active.set_vec(act);
+    a.edit_avail.set_vec(avail);
+    let rows: Vec<LRow> = a
+        .cfg
+        .launchers
+        .iter()
+        .map(|l| LRow {
+            id: l.id.clone().into(),
+            name: l.name.clone().into(),
+            kind: kind_label(l.kind).into(),
+            target: l.target.clone().into(),
+        })
+        .collect();
+    a.lrows.set_vec(rows);
 }
 
-fn sync_tiles(m: &VecModel<TileData>, new: Vec<TileData>) {
-    let same = m.row_count() == new.len()
-        && (0..new.len()).all(|i| m.row_data(i).map(|r| r.id == new[i].id).unwrap_or(false));
-    if same {
-        // update in place so colour/shape transitions animate
-        for (i, t) in new.into_iter().enumerate() {
-            m.set_row_data(i, t);
-        }
-    } else {
-        m.set_vec(new);
-    }
+fn apply_tr(ui: &Sidebar, c: &Config) {
+    ui.set_tr_engine(c.tr_engine);
+    ui.set_tr_key(c.tr_key.clone().into());
+    ui.set_tr_model(c.tr_model.clone().into());
+    ui.set_tr_email(c.tr_email.clone().into());
+    ui.set_tr_from_name(lang_from(c.tr_from).0.into());
+    ui.set_tr_to_name(lang_from(c.tr_to).0.into());
 }
 
 fn refresh(ui: &Sidebar, a: &App) {
@@ -402,15 +921,38 @@ fn refresh(ui: &Sidebar, a: &App) {
     ui.set_username(a.cfg.name.clone().into());
     ui.set_uptime(uptime_text().into());
     ui.set_date_text(date_text().into());
-    ui.set_show_volume(a.cfg.has("volume"));
-    ui.set_show_notifs(a.cfg.has("notifs"));
-    ui.set_show_date(a.cfg.has("date"));
+    ui.set_show_volume(a.cfg.show_volume);
+    ui.set_show_notifs(a.cfg.show_notifs);
     sync_tiles(&a.tiles, build_tiles(&a.cfg));
+    sync_editor(a);
+    apply_tr(ui, &a.cfg);
+}
+
+/// Removes the resize frame/caption styles that make Windows draw a thin border.
+/// winit can re-add them when layout constraints change, so this is re-checked while open.
+fn strip_frame(hwnd: HWND) {
+    unsafe {
+        let st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let bad = (WS_THICKFRAME.0 | WS_CAPTION.0) as isize;
+        if st & bad != 0 {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, st & !bad);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 }
 
 fn style_window(w: i32, h: i32, dpi: f32) {
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("slint-sidebar-panel")) {
+            strip_frame(hwnd);
             // no taskbar button
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
@@ -457,10 +999,16 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         }
         a.visible = true;
         a.dwell = 0;
+        a.fg_seen = false;
+        a.lost = 0;
         a.geo = compute_geo();
+        let (y, m, _) = today();
+        a.cal = (y, m);
         ui.set_page(0);
         ui.set_status("".into());
+        ui.set_tr_error("".into());
         refresh(ui, &a);
+        set_cal(ui, a.cal);
         a.geo
     };
     let (x, y, w, h, off, dpi) = geo;
@@ -512,20 +1060,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ui = Sidebar::new()?;
 
     let tiles = Rc::new(VecModel::<TileData>::default());
+    let edit_active = Rc::new(VecModel::<TileData>::default());
+    let edit_avail = Rc::new(VecModel::<TileData>::default());
+    let lrows = Rc::new(VecModel::<LRow>::default());
     let notifs = Rc::new(VecModel::from(vec![
         Notif { app: "Screenshot".into(), title: "Screenshot copied to clipboard".into(), time: "32m".into() },
         Notif { app: "Game Mode".into(), title: "On - performance profile".into(), time: "1h".into() },
     ]));
-    let feats = Rc::new(VecModel::from(
-        FEATURES
-            .iter()
-            .enumerate()
-            .map(|(i, f)| Feature { id: f.0.into(), label: f.1.into(), on: cfg.on[i] })
-            .collect::<Vec<_>>(),
-    ));
     ui.set_tiles(ModelRc::from(tiles.clone()));
+    ui.set_edit_active(ModelRc::from(edit_active.clone()));
+    ui.set_edit_avail(ModelRc::from(edit_avail.clone()));
+    ui.set_launchers(ModelRc::from(lrows.clone()));
     ui.set_notifications(ModelRc::from(notifs.clone()));
-    ui.set_features(ModelRc::from(feats.clone()));
 
     if let Some(i) = load_img("banner.png") {
         ui.set_banner(i);
@@ -536,15 +1082,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_has_pfp(true);
     }
 
+    let (ty, tm, _) = today();
     let app: Shared = Rc::new(RefCell::new(App {
         cfg,
         visible: false,
         armed: true,
         dwell: 0,
+        fg_seen: false,
+        lost: 0,
         geo: compute_geo(),
         tiles,
-        feats,
+        edit_active,
+        edit_avail,
+        lrows,
         notifs,
+        cal: (ty, tm),
     }));
     let anim = Rc::new(Anim {
         timer: Timer::default(),
@@ -557,9 +1109,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     let busy = Rc::new(Cell::new(false));
 
-    // ---- callbacks
+    // ---- basic callbacks
     ui.on_volume_changed(|v| set_volume(v));
-
     {
         let (weak, app, anim) = (ui.as_weak(), app.clone(), anim.clone());
         ui.on_dismiss(move || {
@@ -596,20 +1147,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let (weak, app) = (ui.as_weak(), app.clone());
-        ui.on_feature_toggled(move |id| {
+        ui.on_section_toggled(move |id| {
             let Some(ui) = weak.upgrade() else { return };
             let mut a = app.borrow_mut();
-            if let Some(i) = FEATURES.iter().position(|f| f.0 == id.as_str()) {
-                a.cfg.on[i] = !a.cfg.on[i];
-                if let Some(mut row) = a.feats.row_data(i) {
-                    row.on = a.cfg.on[i];
-                    a.feats.set_row_data(i, row);
-                }
-                a.cfg.save();
-                refresh(&ui, &a);
+            match id.as_str() {
+                "volume" => a.cfg.show_volume = !a.cfg.show_volume,
+                "notifs" => a.cfg.show_notifs = !a.cfg.show_notifs,
+                _ => {}
             }
+            a.cfg.save();
+            refresh(&ui, &a);
         });
     }
+
+    // ---- tiles
     {
         let (weak, app, anim) = (ui.as_weak(), app.clone(), anim.clone());
         ui.on_tile_clicked(move |id| {
@@ -631,9 +1182,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     open_settings("ms-settings:nightlight");
                     close_panel(&ui, &app, &anim);
                 }
-                "network" => {
-                    open_settings("ms-settings:network");
-                    close_panel(&ui, &app, &anim);
+                other if other.starts_with('L') => {
+                    let l = app.borrow().cfg.launchers.iter().find(|l| l.id == other).cloned();
+                    if let Some(l) = l {
+                        launch(&l);
+                        close_panel(&ui, &app, &anim);
+                    }
                 }
                 _ => {}
             }
@@ -641,10 +1195,96 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let app = app.clone();
+        ui.on_tile_moved(move |id, to_active, idx| {
+            let mut a = app.borrow_mut();
+            let id = id.to_string();
+            let old = a.cfg.layout.iter().position(|x| *x == id);
+            if let Some(o) = old {
+                a.cfg.layout.remove(o);
+            }
+            if to_active {
+                let mut ins = idx.max(0.0) as usize;
+                if let Some(o) = old {
+                    if o < ins {
+                        ins -= 1;
+                    }
+                }
+                let ins = ins.min(a.cfg.layout.len());
+                a.cfg.layout.insert(ins, id);
+            }
+            a.cfg.save();
+            sync_editor(&a);
+            sync_tiles(&a.tiles, build_tiles(&a.cfg));
+        });
+    }
+
+    // ---- launchers
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_launcher_add(move |name, kind, target| {
+            let Some(ui) = weak.upgrade() else { return };
+            let (name, target) = (name.trim().to_string(), target.trim().to_string());
+            if name.is_empty() || target.is_empty() {
+                ui.set_status("Enter a name and a target first.".into());
+                return;
+            }
+            let mut a = app.borrow_mut();
+            let next = a
+                .cfg
+                .launchers
+                .iter()
+                .filter_map(|l| l.id.get(1..).and_then(|n| n.parse::<u32>().ok()))
+                .max()
+                .unwrap_or(0)
+                + 1;
+            a.cfg.launchers.push(Launcher { id: format!("L{next}"), kind, name: name.clone(), target });
+            a.cfg.save();
+            sync_editor(&a);
+            ui.set_lf_name("".into());
+            ui.set_lf_target("".into());
+            ui.set_status(format!("Added {name}. Drag it into Active tiles to show it.").into());
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_launcher_delete(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            let id = id.to_string();
+            a.cfg.launchers.retain(|l| l.id != id);
+            a.cfg.layout.retain(|x| *x != id);
+            a.cfg.save();
+            sync_editor(&a);
+            sync_tiles(&a.tiles, build_tiles(&a.cfg));
+            ui.set_status("Launcher removed.".into());
+        });
+    }
+    {
+        let (weak, busy) = (ui.as_weak(), busy.clone());
+        ui.on_browse(move |kind| {
+            let Some(ui) = weak.upgrade() else { return };
+            let picked = dialog_guard(&ui, &busy, || {
+                if kind == 1 {
+                    rfd::FileDialog::new().pick_folder()
+                } else {
+                    rfd::FileDialog::new()
+                        .add_filter("Apps and shortcuts", &["exe", "lnk", "bat", "cmd"])
+                        .pick_file()
+                }
+            });
+            if let Some(p) = picked {
+                ui.set_lf_target(p.to_string_lossy().to_string().into());
+            }
+        });
+    }
+
+    // ---- profile images
+    {
         let (weak, busy) = (ui.as_weak(), busy.clone());
         ui.on_pick_banner(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if let Some(p) = pick_file(&ui, &busy) {
+            if let Some(p) = pick_image(&ui, &busy) {
                 match process_banner(&p) {
                     Ok(()) => {
                         if let Some(i) = load_img("banner.png") {
@@ -662,7 +1302,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let (weak, busy) = (ui.as_weak(), busy.clone());
         ui.on_pick_pfp(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if let Some(p) = pick_file(&ui, &busy) {
+            if let Some(p) = pick_image(&ui, &busy) {
                 match process_pfp(&p) {
                     Ok(()) => {
                         if let Some(i) = load_img("pfp.png") {
@@ -673,6 +1313,144 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Err(e) => ui.set_status(e.into()),
                 }
+            }
+        });
+    }
+
+    // ---- translator
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_tr_settings_changed(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            a.cfg.tr_engine = ui.get_tr_engine();
+            a.cfg.tr_key = ui.get_tr_key().to_string();
+            a.cfg.tr_model = ui.get_tr_model().to_string();
+            a.cfg.tr_email = ui.get_tr_email().to_string();
+            a.cfg.save();
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_tr_cycle(move |is_from, dir| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            if is_from {
+                a.cfg.tr_from = (a.cfg.tr_from as i32 + dir).rem_euclid(15) as usize;
+            } else {
+                let i = a.cfg.tr_to as i32 - 1 + dir;
+                a.cfg.tr_to = i.rem_euclid(14) as usize + 1;
+            }
+            a.cfg.save();
+            apply_tr(&ui, &a.cfg);
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_tr_swap(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            if a.cfg.tr_from == 0 {
+                ui.set_tr_error("Pick a source language (not Auto-detect) to swap.".into());
+                return;
+            }
+            let (f, t) = (a.cfg.tr_from, a.cfg.tr_to);
+            a.cfg.tr_from = t;
+            a.cfg.tr_to = f;
+            a.cfg.save();
+            apply_tr(&ui, &a.cfg);
+            let (i, o) = (ui.get_tr_input(), ui.get_tr_output());
+            ui.set_tr_input(o);
+            ui.set_tr_output(i);
+            ui.set_tr_error("".into());
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_tr_translate(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let text = ui.get_tr_input().to_string();
+            if text.trim().is_empty() {
+                return;
+            }
+            let engine = ui.get_tr_engine();
+            let key = ui.get_tr_key().to_string();
+            let model = ui.get_tr_model().to_string();
+            let email = ui.get_tr_email().to_string();
+            let (from, to) = {
+                let mut a = app.borrow_mut();
+                a.cfg.tr_engine = engine;
+                a.cfg.tr_key = key.clone();
+                a.cfg.tr_model = model.clone();
+                a.cfg.tr_email = email.clone();
+                a.cfg.save();
+                (lang_from(a.cfg.tr_from), lang_from(a.cfg.tr_to))
+            };
+            ui.set_tr_busy(true);
+            ui.set_tr_error("".into());
+            let weak2 = ui.as_weak();
+            std::thread::spawn(move || {
+                let res = translate(engine, &key, &model, &email, &from, &to, &text);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        ui.set_tr_busy(false);
+                        match res {
+                            Ok(t) => ui.set_tr_output(t.into()),
+                            Err(e) => ui.set_tr_error(e.into()),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- calendar
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_cal_shift(move |dir| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            let (mut y, m) = a.cal;
+            let mut mm = m as i32 + dir;
+            if mm < 1 {
+                mm = 12;
+                y -= 1;
+            } else if mm > 12 {
+                mm = 1;
+                y += 1;
+            }
+            a.cal = (y, mm as u32);
+            set_cal(&ui, a.cal);
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_cal_today(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let (y, m, _) = today();
+            let mut a = app.borrow_mut();
+            a.cal = (y, m);
+            set_cal(&ui, a.cal);
+        });
+    }
+
+    // ---- system viewer sampler (only runs while that page is open)
+    let perf: Rc<RefCell<Option<Perf>>> = Rc::new(RefCell::new(None));
+    let sys_timer = Timer::default();
+    {
+        let (weak, app, perf) = (ui.as_weak(), app.clone(), perf.clone());
+        sys_timer.start(TimerMode::Repeated, Duration::from_millis(1000), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let vis = app.try_borrow().map(|a| a.visible).unwrap_or(false);
+            if !vis || ui.get_page() != 4 {
+                return;
+            }
+            let mut p = perf.borrow_mut();
+            if p.is_none() {
+                *p = Perf::new();
+            }
+            if let Some(pf) = p.as_mut() {
+                ui.set_metrics(ModelRc::new(VecModel::from(pf.sample())));
             }
         });
     }
@@ -693,6 +1471,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if unsafe { GetCursorPos(&mut p) }.is_err() {
                 return;
             }
+            // read every tick so the "pressed since last call" bit never goes stale
+            let mouse = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8001) != 0;
+            let down = mouse(VK_LBUTTON.0 as i32) || mouse(VK_RBUTTON.0 as i32);
             let act = {
                 let Ok(mut a) = app.try_borrow_mut() else { return };
                 if !a.visible {
@@ -713,10 +1494,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else if busy.get() {
                     Act::None
                 } else {
+                    let ours = unsafe { FindWindowW(PCWSTR::null(), w!("slint-sidebar-panel")) }.ok();
+                    if let Some(h) = ours {
+                        strip_frame(h);
+                    }
+                    let fg = unsafe { GetForegroundWindow() };
+                    if ours.map(|h| h == fg).unwrap_or(false) {
+                        a.fg_seen = true;
+                        a.lost = 0;
+                    } else if a.fg_seen {
+                        a.lost = a.lost.saturating_add(1);
+                    }
                     let (gx, gy, gw, gh, _, _) = a.geo;
                     let inside = p.x >= gx && p.x < gx + gw && p.y >= gy && p.y < gy + gh;
-                    let down = (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0;
-                    if (down && !inside) || fullscreen_busy() { Act::Close } else { Act::None }
+                    // one click anywhere outside (or the panel losing focus) closes it
+                    if (down && !inside) || a.lost >= 2 || fullscreen_busy() {
+                        Act::Close
+                    } else {
+                        Act::None
+                    }
                 }
             };
             match act {
@@ -740,5 +1536,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     slint::run_event_loop_until_quit()?;
     drop(tick);
+    drop(sys_timer);
     Ok(())
 }
