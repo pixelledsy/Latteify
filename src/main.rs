@@ -3,7 +3,7 @@
 use image::imageops::FilterType;
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
-    SharedPixelBuffer, Timer, TimerMode, VecModel,
+    SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -18,7 +18,7 @@ use std::{
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{BOOL, HWND, POINT, RECT},
+        Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn},
         Media::Audio::{
             eCapture, eMultimedia, eRender, EDataFlow, Endpoints::IAudioEndpointVolume,
@@ -37,8 +37,8 @@ use windows::{
             HiDpi::GetDpiForSystem,
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
-                SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
-                QUNS_RUNNING_D3D_FULL_SCREEN,
+                DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, ShellExecuteW,
+                QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
             },
             WindowsAndMessaging::*,
         },
@@ -54,13 +54,15 @@ slint::include_modules!();
 // ============================================================ constants
 
 const BUILTIN: [&str; 6] = ["bluetooth", "mic", "output", "night", "dark", "game"];
+const MAX_TILES: usize = 8;
 
-const LANGS: [(&str, &str); 14] = [
+// First 14 keep the old order so saved language choices stay valid.
+const LANGS: [(&str, &str); 25] = [
     ("English", "en"),
     ("Indonesian", "id"),
     ("Japanese", "ja"),
     ("Korean", "ko"),
-    ("Chinese", "zh-CN"),
+    ("Chinese (Simplified)", "zh-CN"),
     ("Spanish", "es"),
     ("French", "fr"),
     ("German", "de"),
@@ -70,6 +72,27 @@ const LANGS: [(&str, &str); 14] = [
     ("Thai", "th"),
     ("Vietnamese", "vi"),
     ("Hindi", "hi"),
+    ("Malay", "ms"),
+    ("Javanese", "jv"),
+    ("Chinese (Traditional)", "zh-TW"),
+    ("Italian", "it"),
+    ("Turkish", "tr"),
+    ("Dutch", "nl"),
+    ("Polish", "pl"),
+    ("Filipino", "tl"),
+    ("Ukrainian", "uk"),
+    ("Swedish", "sv"),
+    ("Greek", "el"),
+];
+
+const PRESETS: [(&str, i32, &str); 7] = [
+    ("Screenshot", 0, "ms-screenclip:"),
+    ("Task Manager", 0, "taskmgr.exe"),
+    ("Lock PC", 0, "cmd:rundll32.exe user32.dll,LockWorkStation"),
+    ("Settings", 0, "ms-settings:"),
+    ("Downloads", 1, "shell:Downloads"),
+    ("Calculator", 0, "calc.exe"),
+    ("Notepad", 0, "notepad.exe"),
 ];
 
 const DAYS: [&str; 7] = [
@@ -95,20 +118,31 @@ struct Config {
     game: bool, // Game Mode: hot corner disabled
     show_volume: bool,
     show_notifs: bool,
-    layout: Vec<String>, // ordered ids of active quick tiles
+    layout: Vec<String>, // ordered ids of active quick tiles (max 8)
     launchers: Vec<Launcher>,
+    dock_tab: i32,
+    corner_ms: u32,
+    anim: i32, // 0 off, 1 fast, 2 normal
     tr_engine: i32, // 0 gemini, 1 mymemory
     tr_key: String,
     tr_model: String,
     tr_email: String,
-    tr_from: usize, // 0 = auto, else 1..=14
-    tr_to: usize,   // 1..=14
+    tr_from: usize, // 0 = auto, else 1..=25
+    tr_to: usize,   // 1..=25
 }
 
 fn data_dir() -> PathBuf {
-    let d = PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into()))
-        .join("slint-sidebar");
-    let _ = fs::create_dir_all(&d);
+    let base = PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into()));
+    let d = base.join("Latteify");
+    if !d.exists() {
+        let _ = fs::create_dir_all(&d);
+        // carry over settings from the old "slint-sidebar" name
+        if let Ok(rd) = fs::read_dir(base.join("slint-sidebar")) {
+            for e in rd.flatten() {
+                let _ = fs::copy(e.path(), d.join(e.file_name()));
+            }
+        }
+    }
     d
 }
 
@@ -117,21 +151,28 @@ fn clean(s: &str) -> String {
 }
 
 impl Config {
-    fn load() -> (Config, bool) {
-        let mut c = Config {
+    fn defaults() -> Config {
+        Config {
             name: std::env::var("USERNAME").unwrap_or_else(|_| "user".into()),
             game: false,
             show_volume: true,
             show_notifs: true,
             layout: BUILTIN.iter().map(|s| s.to_string()).collect(),
             launchers: vec![],
+            dock_tab: 0,
+            corner_ms: 350,
+            anim: 2,
             tr_engine: 0,
             tr_key: String::new(),
             tr_model: "gemini-4-hydrogen".into(),
             tr_email: String::new(),
             tr_from: 0,
             tr_to: 2,
-        };
+        }
+    }
+
+    fn load() -> (Config, bool) {
+        let mut c = Config::defaults();
         let Ok(txt) = fs::read_to_string(data_dir().join("config.txt")) else {
             return (c, true);
         };
@@ -143,7 +184,8 @@ impl Config {
                 "vol" => c.show_volume = v == "1",
                 "notifs" => c.show_notifs = v == "1",
                 "layout" => {
-                    c.layout = v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+                    c.layout = v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+                    c.layout.truncate(MAX_TILES);
                 }
                 "launch" => {
                     let p: Vec<&str> = v.split('\t').collect();
@@ -156,6 +198,9 @@ impl Config {
                         });
                     }
                 }
+                "dock" => c.dock_tab = v.parse::<i32>().unwrap_or(0).clamp(0, 2),
+                "corner_ms" => c.corner_ms = v.parse::<u32>().unwrap_or(350).clamp(150, 1000),
+                "anim" => c.anim = v.parse::<i32>().unwrap_or(2).clamp(0, 2),
                 "tr_engine" => c.tr_engine = v.parse().unwrap_or(0),
                 "tr_key" => c.tr_key = v.to_string(),
                 "tr_model" => {
@@ -164,8 +209,8 @@ impl Config {
                     }
                 }
                 "tr_email" => c.tr_email = v.to_string(),
-                "tr_from" => c.tr_from = v.parse::<usize>().unwrap_or(0).min(14),
-                "tr_to" => c.tr_to = v.parse::<usize>().unwrap_or(2).clamp(1, 14),
+                "tr_from" => c.tr_from = v.parse::<usize>().unwrap_or(0).min(LANGS.len()),
+                "tr_to" => c.tr_to = v.parse::<usize>().unwrap_or(2).clamp(1, LANGS.len()),
                 _ => {}
             }
         }
@@ -180,20 +225,23 @@ impl Config {
         s.push_str(&format!("notifs={}\n", self.show_notifs as u8));
         s.push_str(&format!("layout={}\n", self.layout.join(",")));
         for l in &self.launchers {
-            s.push_str(&format!(
-                "launch={}\t{}\t{}\t{}\n",
-                l.id,
-                l.kind,
-                clean(&l.name),
-                clean(&l.target)
-            ));
+            s.push_str(&format!("launch={}\t{}\t{}\t{}\n", l.id, l.kind, clean(&l.name), clean(&l.target)));
         }
+        s.push_str(&format!("dock={}\ncorner_ms={}\nanim={}\n", self.dock_tab, self.corner_ms, self.anim));
         s.push_str(&format!("tr_engine={}\n", self.tr_engine));
         s.push_str(&format!("tr_key={}\n", clean(&self.tr_key)));
         s.push_str(&format!("tr_model={}\n", clean(&self.tr_model)));
         s.push_str(&format!("tr_email={}\n", clean(&self.tr_email)));
         s.push_str(&format!("tr_from={}\ntr_to={}\n", self.tr_from, self.tr_to));
         let _ = fs::write(data_dir().join("config.txt"), s);
+    }
+
+    fn anim_scale(&self) -> f32 {
+        match self.anim {
+            0 => 0.0,
+            1 => 0.6,
+            _ => 1.0,
+        }
     }
 }
 
@@ -238,6 +286,7 @@ fn toggle_mute(flow: EDataFlow) {
 }
 
 const THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 fn is_dark() -> bool {
     RegKey::predef(HKEY_CURRENT_USER)
@@ -252,6 +301,25 @@ fn set_dark(dark: bool) {
         let v: u32 = if dark { 0 } else { 1 };
         let _ = k.set_value("AppsUseLightTheme", &v);
         let _ = k.set_value("SystemUsesLightTheme", &v);
+    }
+}
+
+fn autostart_get() -> bool {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|k| k.get_value::<String, _>("Latteify"))
+        .is_ok()
+}
+
+fn autostart_set(on: bool) {
+    if let Ok((k, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY) {
+        if on {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = k.set_value("Latteify", &format!("\"{}\"", exe.display()));
+            }
+        } else {
+            let _ = k.delete_value("Latteify");
+        }
     }
 }
 
@@ -336,14 +404,36 @@ fn roblox_id(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 fn launch(l: &Launcher) {
     let target = if l.kind == 3 {
         format!("https://www.roblox.com/games/start?placeId={}", roblox_id(&l.target))
     } else {
         l.target.trim().to_string()
     };
-    if !target.is_empty() {
-        let _ = Command::new("explorer.exe").arg(target).spawn();
+    if target.is_empty() {
+        return;
+    }
+    if let Some(cmd) = target.strip_prefix("cmd:") {
+        let mut parts = cmd.split_whitespace();
+        if let Some(prog) = parts.next() {
+            let _ = Command::new(prog).args(parts).spawn();
+        }
+        return;
+    }
+    let file = wide(&target);
+    unsafe {
+        let _ = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -353,7 +443,7 @@ fn lang_from(i: usize) -> (String, String) {
     if i == 0 {
         ("Auto-detect".into(), String::new())
     } else {
-        let l = LANGS[(i - 1).min(13)];
+        let l = LANGS[(i - 1).min(LANGS.len() - 1)];
         (l.0.into(), l.1.into())
     }
 }
@@ -453,7 +543,6 @@ fn mymemory(email: &str, from_code: &str, to_code: &str, text: &str) -> Result<S
     Ok(out.join(" ").trim().to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn translate(
     engine: i32,
     key: &str,
@@ -846,7 +935,6 @@ struct App {
     tiles: Rc<VecModel<TileData>>,
     edit_active: Rc<VecModel<TileData>>,
     edit_avail: Rc<VecModel<TileData>>,
-    lrows: Rc<VecModel<LRow>>,
     notifs: Rc<VecModel<Notif>>,
     cal: (i32, u32),
 }
@@ -892,18 +980,6 @@ fn sync_editor(a: &App) {
         .collect();
     a.edit_active.set_vec(act);
     a.edit_avail.set_vec(avail);
-    let rows: Vec<LRow> = a
-        .cfg
-        .launchers
-        .iter()
-        .map(|l| LRow {
-            id: l.id.clone().into(),
-            name: l.name.clone().into(),
-            kind: kind_label(l.kind).into(),
-            target: l.target.clone().into(),
-        })
-        .collect();
-    a.lrows.set_vec(rows);
 }
 
 fn apply_tr(ui: &Sidebar, c: &Config) {
@@ -913,6 +989,12 @@ fn apply_tr(ui: &Sidebar, c: &Config) {
     ui.set_tr_email(c.tr_email.clone().into());
     ui.set_tr_from_name(lang_from(c.tr_from).0.into());
     ui.set_tr_to_name(lang_from(c.tr_to).0.into());
+    ui.set_tr_from_idx(c.tr_from as i32);
+    ui.set_tr_to_idx(c.tr_to as i32 - 1);
+}
+
+fn corner_label(ms: u32) -> String {
+    format!("{:.2} s", ms as f32 / 1000.0)
 }
 
 fn refresh(ui: &Sidebar, a: &App) {
@@ -923,41 +1005,83 @@ fn refresh(ui: &Sidebar, a: &App) {
     ui.set_date_text(date_text().into());
     ui.set_show_volume(a.cfg.show_volume);
     ui.set_show_notifs(a.cfg.show_notifs);
+    ui.set_dock_tab(a.cfg.dock_tab);
+    ui.set_autostart(autostart_get());
+    ui.set_corner_v((a.cfg.corner_ms as f32 - 150.0) / 850.0);
+    ui.set_corner_label(corner_label(a.cfg.corner_ms).into());
+    ui.set_anim_mode(a.cfg.anim);
+    ui.global::<Motion>().set_speed(a.cfg.anim_scale());
     sync_tiles(&a.tiles, build_tiles(&a.cfg));
     sync_editor(a);
     apply_tr(ui, &a.cfg);
 }
 
-/// Removes the resize frame/caption styles that make Windows draw a thin border.
-/// winit can re-add them when layout constraints change, so this is re-checked while open.
+// ---- window frame handling -------------------------------------------------
+
+/// Window procedure hook: the window never has a non-client area, so Windows has nothing
+/// to draw (no title bar flash when clicking blank areas), and style changes that would
+/// bring a caption or resize frame back are blocked.
+unsafe extern "system" fn frame_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_NCCALCSIZE && wp.0 != 0 {
+        return LRESULT(0);
+    }
+    if msg == WM_NCPAINT {
+        return LRESULT(0);
+    }
+    if msg == WM_NCACTIVATE {
+        return DefSubclassProc(hwnd, msg, wp, LPARAM(-1));
+    }
+    if msg == WM_STYLECHANGING && wp.0 as i32 == GWL_STYLE.0 {
+        let ss = &mut *(lp.0 as *mut STYLESTRUCT);
+        ss.styleNew &= !(WS_CAPTION.0 | WS_THICKFRAME.0);
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
+}
+
+fn frame_changed(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Backup: removes caption/resize styles if anything re-added them.
 fn strip_frame(hwnd: HWND) {
     unsafe {
         let st = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let bad = (WS_THICKFRAME.0 | WS_CAPTION.0) as isize;
         if st & bad != 0 {
             SetWindowLongPtrW(hwnd, GWL_STYLE, st & !bad);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND::default(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            frame_changed(hwnd);
         }
     }
 }
 
 fn style_window(w: i32, h: i32, dpi: f32) {
     unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("slint-sidebar-panel")) {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("latteify-panel")) {
             strip_frame(hwnd);
+            let _ = SetWindowSubclass(hwnd, Some(frame_proc), 1, 0);
             // no taskbar button
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = ShowWindow(hwnd, SW_SHOW);
+            frame_changed(hwnd);
             // rounded window corners (works on Windows 10)
             let d = (44.0 * dpi) as i32;
             let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
@@ -970,7 +1094,7 @@ fn run_anim(ui: &Sidebar, anim: &Rc<Anim>, from: i32, to: i32, y: i32, ms: f32, 
     anim.from.set(from);
     anim.to.set(to);
     anim.y.set(y);
-    anim.dur_ms.set(ms);
+    anim.dur_ms.set(ms.max(1.0));
     anim.hide.set(hide);
     anim.t0.set(Instant::now());
     let a = anim.clone();
@@ -992,7 +1116,7 @@ fn run_anim(ui: &Sidebar, anim: &Rc<Anim>, from: i32, to: i32, y: i32, ms: f32, 
 }
 
 fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
-    let geo = {
+    let (geo, scale) = {
         let mut a = app.borrow_mut();
         if a.visible {
             return;
@@ -1007,9 +1131,11 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         ui.set_page(0);
         ui.set_status("".into());
         ui.set_tr_error("".into());
+        ui.set_tr_dd(0);
+        ui.set_lf_open(false);
         refresh(ui, &a);
         set_cal(ui, a.cal);
-        a.geo
+        (a.geo, a.cfg.anim_scale())
     };
     let (x, y, w, h, off, dpi) = geo;
     ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
@@ -1022,11 +1148,11 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
             u.global::<Motion>().set_shown(true);
         }
     });
-    run_anim(ui, anim, off, x, y, 280.0, false);
+    run_anim(ui, anim, off, x, y, 280.0 * scale, false);
 }
 
 fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
-    let (y, off) = {
+    let (y, off, scale) = {
         let mut a = app.borrow_mut();
         if !a.visible {
             return;
@@ -1034,11 +1160,11 @@ fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         a.visible = false;
         a.armed = false;
         a.dwell = 0;
-        (a.geo.1, a.geo.4)
+        (a.geo.1, a.geo.4, a.cfg.anim_scale())
     };
     ui.global::<Motion>().set_shown(false);
     let from = ui.window().position().x;
-    run_anim(ui, anim, from, off, y, 200.0, true);
+    run_anim(ui, anim, from, off, y, 200.0 * scale, true);
 }
 
 // ============================================================ main
@@ -1046,7 +1172,7 @@ fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
 fn main() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if let Err(e) = run() {
-        let _ = fs::write(std::env::temp_dir().join("slint-sidebar.log"), format!("{e}"));
+        let _ = fs::write(std::env::temp_dir().join("latteify.log"), format!("{e}"));
     }
 }
 
@@ -1062,7 +1188,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tiles = Rc::new(VecModel::<TileData>::default());
     let edit_active = Rc::new(VecModel::<TileData>::default());
     let edit_avail = Rc::new(VecModel::<TileData>::default());
-    let lrows = Rc::new(VecModel::<LRow>::default());
     let notifs = Rc::new(VecModel::from(vec![
         Notif { app: "Screenshot".into(), title: "Screenshot copied to clipboard".into(), time: "32m".into() },
         Notif { app: "Game Mode".into(), title: "On - performance profile".into(), time: "1h".into() },
@@ -1070,8 +1195,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_tiles(ModelRc::from(tiles.clone()));
     ui.set_edit_active(ModelRc::from(edit_active.clone()));
     ui.set_edit_avail(ModelRc::from(edit_avail.clone()));
-    ui.set_launchers(ModelRc::from(lrows.clone()));
     ui.set_notifications(ModelRc::from(notifs.clone()));
+
+    let names_to: Vec<SharedString> = LANGS.iter().map(|l| SharedString::from(l.0)).collect();
+    let mut names_from: Vec<SharedString> = vec![SharedString::from("Auto-detect")];
+    names_from.extend(names_to.iter().cloned());
+    ui.set_tr_langs_from(ModelRc::new(VecModel::from(names_from)));
+    ui.set_tr_langs_to(ModelRc::new(VecModel::from(names_to)));
 
     if let Some(i) = load_img("banner.png") {
         ui.set_banner(i);
@@ -1081,6 +1211,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_pfp(i);
         ui.set_has_pfp(true);
     }
+    ui.global::<Motion>().set_speed(cfg.anim_scale());
 
     let (ty, tm, _) = today();
     let app: Shared = Rc::new(RefCell::new(App {
@@ -1094,7 +1225,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         tiles,
         edit_active,
         edit_avail,
-        lrows,
         notifs,
         cal: (ty, tm),
     }));
@@ -1159,6 +1289,62 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             refresh(&ui, &a);
         });
     }
+    {
+        let app = app.clone();
+        ui.on_dock_changed(move |i| {
+            let mut a = app.borrow_mut();
+            a.cfg.dock_tab = i.clamp(0, 2);
+            a.cfg.save();
+        });
+    }
+
+    // ---- general settings
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_autostart_toggled(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            autostart_set(!autostart_get());
+            ui.set_autostart(autostart_get());
+            let _ = &app;
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_corner_changed(move |v| {
+            let Some(ui) = weak.upgrade() else { return };
+            let ms = (((150.0 + v.clamp(0.0, 1.0) * 850.0) / 50.0).round() * 50.0) as u32;
+            let mut a = app.borrow_mut();
+            a.cfg.corner_ms = ms.clamp(150, 1000);
+            a.cfg.save();
+            ui.set_corner_label(corner_label(a.cfg.corner_ms).into());
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_anim_changed(move |mode| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            a.cfg.anim = mode.clamp(0, 2);
+            a.cfg.save();
+            ui.global::<Motion>().set_speed(a.cfg.anim_scale());
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_reset_all(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            autostart_set(false);
+            let _ = fs::remove_file(data_dir().join("banner.png"));
+            let _ = fs::remove_file(data_dir().join("pfp.png"));
+            let mut a = app.borrow_mut();
+            a.cfg = Config::defaults();
+            a.cfg.save();
+            ui.set_has_banner(false);
+            ui.set_has_pfp(false);
+            refresh(&ui, &a);
+            ui.set_status("Everything was reset.".into());
+        });
+    }
 
     // ---- tiles
     {
@@ -1195,11 +1381,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let app = app.clone();
+        let (weak, app) = (ui.as_weak(), app.clone());
         ui.on_tile_moved(move |id, to_active, idx| {
+            let Some(ui) = weak.upgrade() else { return };
             let mut a = app.borrow_mut();
             let id = id.to_string();
             let old = a.cfg.layout.iter().position(|x| *x == id);
+            if to_active && old.is_none() && a.cfg.layout.len() >= MAX_TILES {
+                ui.set_status(format!("Active tiles are full ({MAX_TILES}). Remove one first.").into());
+                return;
+            }
+            ui.set_status("".into());
             if let Some(o) = old {
                 a.cfg.layout.remove(o);
             }
@@ -1222,7 +1414,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // ---- launchers
     {
         let (weak, app) = (ui.as_weak(), app.clone());
-        ui.on_launcher_add(move |name, kind, target| {
+        ui.on_launcher_edit(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let a = app.borrow();
+            if let Some(l) = a.cfg.launchers.iter().find(|l| l.id == id.as_str()) {
+                ui.set_lf_id(l.id.clone().into());
+                ui.set_lf_name(l.name.clone().into());
+                ui.set_lf_kind(l.kind);
+                ui.set_lf_target(l.target.clone().into());
+                ui.set_lf_open(true);
+            }
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_launcher_save(move |id, name, kind, target| {
             let Some(ui) = weak.upgrade() else { return };
             let (name, target) = (name.trim().to_string(), target.trim().to_string());
             if name.is_empty() || target.is_empty() {
@@ -1230,6 +1436,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let mut a = app.borrow_mut();
+            if id.is_empty() {
+                let next = a
+                    .cfg
+                    .launchers
+                    .iter()
+                    .filter_map(|l| l.id.get(1..).and_then(|n| n.parse::<u32>().ok()))
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                a.cfg.launchers.push(Launcher { id: format!("L{next}"), kind, name: name.clone(), target });
+                ui.set_status(format!("Added {name}. Drag it into Active tiles to show it.").into());
+            } else if let Some(l) = a.cfg.launchers.iter_mut().find(|l| l.id == id.as_str()) {
+                l.kind = kind;
+                l.name = name.clone();
+                l.target = target;
+                ui.set_status(format!("Saved {name}.").into());
+            }
+            a.cfg.save();
+            sync_editor(&a);
+            sync_tiles(&a.tiles, build_tiles(&a.cfg));
+            ui.set_lf_open(false);
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_launcher_preset(move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(p) = PRESETS.get(i.max(0) as usize) else { return };
+            let mut a = app.borrow_mut();
+            if a.cfg.launchers.iter().any(|l| l.target == p.2) {
+                ui.set_status(format!("{} is already in your launchers.", p.0).into());
+                return;
+            }
             let next = a
                 .cfg
                 .launchers
@@ -1238,12 +1477,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .max()
                 .unwrap_or(0)
                 + 1;
-            a.cfg.launchers.push(Launcher { id: format!("L{next}"), kind, name: name.clone(), target });
+            a.cfg.launchers.push(Launcher {
+                id: format!("L{next}"),
+                kind: p.1,
+                name: p.0.to_string(),
+                target: p.2.to_string(),
+            });
             a.cfg.save();
             sync_editor(&a);
-            ui.set_lf_name("".into());
-            ui.set_lf_target("".into());
-            ui.set_status(format!("Added {name}. Drag it into Active tiles to show it.").into());
+            ui.set_status(format!("Added {}. Drag it into Active tiles to show it.", p.0).into());
         });
     }
     {
@@ -1257,6 +1499,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             a.cfg.save();
             sync_editor(&a);
             sync_tiles(&a.tiles, build_tiles(&a.cfg));
+            ui.set_lf_open(false);
             ui.set_status("Launcher removed.".into());
         });
     }
@@ -1332,14 +1575,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let (weak, app) = (ui.as_weak(), app.clone());
-        ui.on_tr_cycle(move |is_from, dir| {
+        ui.on_tr_pick(move |is_from, idx| {
             let Some(ui) = weak.upgrade() else { return };
             let mut a = app.borrow_mut();
             if is_from {
-                a.cfg.tr_from = (a.cfg.tr_from as i32 + dir).rem_euclid(15) as usize;
+                a.cfg.tr_from = (idx.max(0) as usize).min(LANGS.len());
             } else {
-                let i = a.cfg.tr_to as i32 - 1 + dir;
-                a.cfg.tr_to = i.rem_euclid(14) as usize + 1;
+                a.cfg.tr_to = (idx.max(0) as usize + 1).clamp(1, LANGS.len());
             }
             a.cfg.save();
             apply_tr(&ui, &a.cfg);
@@ -1434,7 +1676,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- system viewer sampler (only runs while that page is open)
+    // ---- system viewer sampler (only runs while that dock tab is showing)
     let perf: Rc<RefCell<Option<Perf>>> = Rc::new(RefCell::new(None));
     let sys_timer = Timer::default();
     {
@@ -1442,7 +1684,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         sys_timer.start(TimerMode::Repeated, Duration::from_millis(1000), move || {
             let Some(ui) = weak.upgrade() else { return };
             let vis = app.try_borrow().map(|a| a.visible).unwrap_or(false);
-            if !vis || ui.get_page() != 4 {
+            if !vis || ui.get_page() != 0 || ui.get_dock_tab() != 1 {
                 return;
             }
             let mut p = perf.borrow_mut();
@@ -1484,9 +1726,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         a.dwell = 0;
                         Act::None
                     } else if a.armed && !a.cfg.game && !fullscreen_busy() {
-                        a.dwell += 1;
-                        // ~0.35s dwell: quick flicks through the corner are ignored
-                        if a.dwell >= 4 { Act::Open } else { Act::None }
+                        a.dwell = a.dwell.saturating_add(1);
+                        // dwell time from settings: quick flicks through the corner are ignored
+                        let need = (((a.cfg.corner_ms + 79) / 80) as u8).max(2);
+                        if a.dwell >= need { Act::Open } else { Act::None }
                     } else {
                         a.dwell = 0;
                         Act::None
@@ -1494,7 +1737,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else if busy.get() {
                     Act::None
                 } else {
-                    let ours = unsafe { FindWindowW(PCWSTR::null(), w!("slint-sidebar-panel")) }.ok();
+                    let ours = unsafe { FindWindowW(PCWSTR::null(), w!("latteify-panel")) }.ok();
                     if let Some(h) = ours {
                         strip_frame(h);
                     }
