@@ -471,7 +471,7 @@ component VolumeBar inherits Rectangle {
 
     property <length> fill-w: 20px + root.value * (root.width - 20px);
 
-    function set(x: float) {
+    function set(x: length) {
         root.value = Math.min(Math.max((x - 20px) / (root.width - 40px), 0), 1);
         root.changed(root.value);
     }
