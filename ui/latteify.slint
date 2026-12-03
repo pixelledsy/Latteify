@@ -3,8 +3,7 @@ import "../fonts/Gabarito-Medium.ttf";
 import "../fonts/Gabarito-SemiBold.ttf";
 
 export struct TileData { id: string, glyph: string, title: string, subtitle: string, active: bool, dim: bool }
-export struct Notif { app: string, title: string, time: string }
-export struct LRow { id: string, name: string, kind: string, target: string }
+export struct Notif { id: string, app: string, title: string, body: string, time: string }
 export struct Metric { name: string, sub: string, value: string, color: color, bars: [float] }
 export struct CalCell { day: string, cur: bool, today: bool }
 
@@ -15,51 +14,106 @@ export global Motion {
 }
 
 global Theme {
-    out property <color> surface: #1d1715;
-    out property <color> container: #2b221f;
-    out property <color> container-dim: #231b19;
-    out property <color> container-hi: #3a2f2b;
+    out property <color> bg-top: #2a201d;
+    out property <color> bg-bottom: #171110;
+    out property <color> surface: #211a17;
+    out property <color> container: #2e2522;
+    out property <color> container-dim: #251d1a;
+    out property <color> container-hi: #3c312d;
+    out property <color> stroke: #ffffff10;
     out property <color> primary: #ffb5a0;
     out property <color> on-primary: #561f0f;
     out property <color> primary-soft: #ffdbd0;
-    out property <color> text: #f1dfd9;
-    out property <color> muted: #a08c85;
+    out property <color> text: #f4e4de;
+    out property <color> muted: #a8948d;
     out property <color> danger: #b3261e;
+    out property <brush> primary-grad: @linear-gradient(135deg, #ffc6b2 0%, #ff9f86 100%);
     out property <easing> smooth: cubic-bezier(0.2, 0, 0, 1);
 }
 
-component Glyph inherits Text {
-    font-family: "Segoe MDL2 Assets";
-    font-size: 15px;
-    horizontal-alignment: center;
-    vertical-alignment: center;
+global Icons {
+    pure function get(n: string) -> image {
+        if (n == "add") { return @image-url("../icons/add.svg"); }
+        if (n == "apps") { return @image-url("../icons/apps.svg"); }
+        if (n == "arrow_back") { return @image-url("../icons/arrow_back.svg"); }
+        if (n == "bluetooth") { return @image-url("../icons/bluetooth.svg"); }
+        if (n == "calendar_month") { return @image-url("../icons/calendar_month.svg"); }
+        if (n == "check") { return @image-url("../icons/check.svg"); }
+        if (n == "chevron_left") { return @image-url("../icons/chevron_left.svg"); }
+        if (n == "chevron_right") { return @image-url("../icons/chevron_right.svg"); }
+        if (n == "close") { return @image-url("../icons/close.svg"); }
+        if (n == "dark_mode") { return @image-url("../icons/dark_mode.svg"); }
+        if (n == "delete") { return @image-url("../icons/delete.svg"); }
+        if (n == "edit") { return @image-url("../icons/edit.svg"); }
+        if (n == "expand_less") { return @image-url("../icons/expand_less.svg"); }
+        if (n == "expand_more") { return @image-url("../icons/expand_more.svg"); }
+        if (n == "folder") { return @image-url("../icons/folder.svg"); }
+        if (n == "image") { return @image-url("../icons/image.svg"); }
+        if (n == "language") { return @image-url("../icons/language.svg"); }
+        if (n == "mic") { return @image-url("../icons/mic.svg"); }
+        if (n == "mic_off") { return @image-url("../icons/mic_off.svg"); }
+        if (n == "monitoring") { return @image-url("../icons/monitoring.svg"); }
+        if (n == "notifications") { return @image-url("../icons/notifications.svg"); }
+        if (n == "notifications_off") { return @image-url("../icons/notifications_off.svg"); }
+        if (n == "person") { return @image-url("../icons/person.svg"); }
+        if (n == "photo_camera") { return @image-url("../icons/photo_camera.svg"); }
+        if (n == "power_settings_new") { return @image-url("../icons/power_settings_new.svg"); }
+        if (n == "refresh") { return @image-url("../icons/refresh.svg"); }
+        if (n == "settings") { return @image-url("../icons/settings.svg"); }
+        if (n == "sports_esports") { return @image-url("../icons/sports_esports.svg"); }
+        if (n == "swap_horiz") { return @image-url("../icons/swap_horiz.svg"); }
+        if (n == "translate") { return @image-url("../icons/translate.svg"); }
+        if (n == "volume_off") { return @image-url("../icons/volume_off.svg"); }
+        if (n == "volume_up") { return @image-url("../icons/volume_up.svg"); }
+        if (n == "wb_twilight") { return @image-url("../icons/wb_twilight.svg"); }
+        return @image-url("../icons/apps.svg");
+    }
+}
+
+
+component Icon inherits Image {
+    in property <string> name;
+    in property <color> tint: Theme.text;
+    source: Icons.get(root.name);
+    colorize: root.tint;
+    image-fit: contain;
+    width: 20px;
+    height: 20px;
 }
 
 component RoundButton inherits Rectangle {
-    in property <string> glyph;
+    in property <string> icon;
     in property <color> fill: Theme.container;
     in property <color> fg: Theme.text;
     callback clicked;
-    width: 34px;
-    height: 34px;
-    border-radius: ta.pressed ? 10px : 17px;
+    width: 36px;
+    height: 36px;
+    border-radius: ta.pressed ? 11px : 18px;
     background: ta.has-hover ? Theme.container-hi : fill;
+    border-width: 1px;
+    border-color: Theme.stroke;
     animate border-radius { duration: 150ms; easing: Theme.smooth; }
     animate background { duration: 150ms; }
-    Glyph { text: root.glyph; color: root.fg; }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        name: root.icon;
+        tint: root.fg;
+    }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
 component Action inherits Rectangle {
     in property <string> text;
-    in property <color> fill: Theme.container-hi;
+    in property <brush> fill: Theme.container-hi;
     in property <color> fg: Theme.text;
     callback clicked;
-    height: 36px;
-    border-radius: ta.pressed ? 12px : 18px;
+    height: 38px;
+    border-radius: ta.pressed ? 12px : 19px;
     background: root.fill;
     animate border-radius { duration: 150ms; easing: Theme.smooth; }
-    animate background { duration: 180ms; }
     Text {
         text: root.text;
         font-size: 12px;
@@ -74,17 +128,17 @@ component Action inherits Rectangle {
 component Switch inherits Rectangle {
     in property <bool> on;
     callback toggled;
-    width: 46px;
-    height: 26px;
-    border-radius: 13px;
+    width: 48px;
+    height: 28px;
+    border-radius: 14px;
     background: on ? Theme.primary : Theme.container-hi;
     animate background { duration: 200ms; }
     Rectangle {
-        width: ta.pressed ? 22px : (root.on ? 18px : 12px);
+        width: ta.pressed ? 24px : (root.on ? 20px : 14px);
         height: self.width;
         border-radius: self.width / 2;
         y: (parent.height - self.height) / 2;
-        x: root.on ? parent.width - self.width - 4px : 4px + (18px - self.width) / 2 + 2px;
+        x: root.on ? parent.width - self.width - 4px : 4px + (20px - self.width) / 2 + 2px;
         background: root.on ? Theme.on-primary : Theme.muted;
         animate x, width, background { duration: 200ms; easing: Theme.smooth; }
     }
@@ -97,8 +151,7 @@ component Chip inherits Rectangle {
     callback clicked;
     height: 32px;
     border-radius: ta.pressed ? 10px : 16px;
-    background: root.on ? Theme.primary : Theme.container-hi;
-    animate background { duration: 180ms; }
+    background: root.on ? Theme.primary-grad : Theme.container-hi;
     animate border-radius { duration: 150ms; easing: Theme.smooth; }
     Text {
         text: root.text;
@@ -117,12 +170,14 @@ component Field inherits Rectangle {
     in-out property <string> text;
     in property <bool> secret;
     callback edited(string);
-    height: 42px;
-    border-radius: 21px;
+    height: 44px;
+    border-radius: 22px;
     background: Theme.container;
+    border-width: 1px;
+    border-color: Theme.stroke;
     Text {
-        x: 16px;
-        width: 66px;
+        x: 18px;
+        width: 62px;
         height: parent.height;
         vertical-alignment: center;
         text: root.label;
@@ -132,7 +187,7 @@ component Field inherits Rectangle {
     }
     TextInput {
         x: 86px;
-        width: parent.width - 102px;
+        width: parent.width - 104px;
         height: parent.height;
         vertical-alignment: center;
         single-line: true;
@@ -147,16 +202,26 @@ component Field inherits Rectangle {
 }
 
 component NavRow inherits Rectangle {
-    in property <string> glyph;
+    in property <string> icon;
     in property <string> text;
     callback clicked;
-    height: 44px;
-    border-radius: ta.pressed ? 14px : 22px;
+    height: 48px;
+    border-radius: ta.pressed ? 16px : 24px;
     background: Theme.container;
+    border-width: 1px;
+    border-color: Theme.stroke;
     animate border-radius { duration: 150ms; easing: Theme.smooth; }
-    Glyph { x: 6px; width: 32px; height: parent.height; text: root.glyph; color: Theme.primary; }
-    Text { x: 46px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 13px; color: Theme.text; }
-    Glyph { x: parent.width - 38px; width: 28px; height: parent.height; text: "\u{E76C}"; color: Theme.muted; font-size: 12px; }
+    Rectangle {
+        x: 6px;
+        y: (parent.height - self.height) / 2;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: Theme.container-hi;
+        Icon { x: 9px; y: 9px; width: 18px; height: 18px; name: root.icon; tint: Theme.primary; }
+    }
+    Text { x: 52px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 13px; font-weight: 500; color: Theme.text; }
+    Icon { x: parent.width - 34px; y: (parent.height - self.height) / 2; width: 18px; height: 18px; name: "chevron_right"; tint: Theme.muted; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -164,10 +229,12 @@ component SwitchRow inherits Rectangle {
     in property <string> text;
     in property <bool> on;
     callback toggled;
-    height: 42px;
-    border-radius: 21px;
+    height: 44px;
+    border-radius: 22px;
     background: Theme.container;
-    Text { x: 16px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 12px; color: Theme.text; }
+    border-width: 1px;
+    border-color: Theme.stroke;
+    Text { x: 18px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 12px; font-weight: 500; color: Theme.text; }
     Switch {
         x: parent.width - self.width - 10px;
         y: (parent.height - self.height) / 2;
@@ -197,15 +264,17 @@ component Slide inherits Rectangle {
         height: 6px;
         border-radius: 3px;
         width: root.value * (parent.width - 20px) + 10px;
-        background: Theme.primary;
+        background: Theme.primary-grad;
     }
     Rectangle {
-        width: ta.pressed ? 22px : 18px;
+        width: ta.pressed ? 24px : 20px;
         height: self.width;
         border-radius: self.width / 2;
         x: 10px + root.value * (parent.width - 20px) - self.width / 2;
         y: (parent.height - self.height) / 2;
         background: Theme.primary;
+        border-width: 3px;
+        border-color: Theme.container;
         animate width { duration: 120ms; }
     }
     ta := TouchArea {
@@ -236,14 +305,14 @@ component PageFrame inherits Rectangle {
 component PageHeader inherits Rectangle {
     in property <string> title;
     callback back();
-    height: 34px;
-    RoundButton { x: 0; glyph: "\u{E72B}"; clicked => { root.back(); } }
+    height: 36px;
+    RoundButton { x: 0; icon: "arrow_back"; clicked => { root.back(); } }
     Text {
-        x: 44px;
+        x: 48px;
         height: parent.height;
         vertical-alignment: center;
         text: root.title;
-        font-size: 16px;
+        font-size: 17px;
         font-weight: 600;
         color: Theme.text;
     }
@@ -253,7 +322,7 @@ component Tile inherits Rectangle {
     in property <TileData> data;
     in property <int> order;
     callback clicked;
-    height: 50px;
+    height: 54px;
     opacity: Motion.shown ? 1 : 0;
     animate opacity { duration: 280ms * Motion.speed; delay: root.order * 35ms * Motion.speed; easing: ease-out; }
 
@@ -262,39 +331,45 @@ component Tile inherits Rectangle {
         height: parent.height;
         y: Motion.shown ? 0px : 14px;
         animate y { duration: 320ms * Motion.speed; delay: root.order * 35ms * Motion.speed; easing: Theme.smooth; }
-        border-radius: ta.pressed ? 16px : self.height / 2;
-        background: root.data.active ? Theme.primary : (root.data.dim ? Theme.container-dim : Theme.container);
+        border-radius: ta.pressed ? 18px : self.height / 2;
+        background: root.data.active ? Theme.primary-grad : (root.data.dim ? Theme.container-dim : Theme.container);
+        border-width: 1px;
+        border-color: root.data.active ? #ffffff30 : Theme.stroke;
         animate border-radius { duration: 160ms; easing: Theme.smooth; }
-        animate background { duration: 220ms; }
 
         Rectangle {
-            x: 7px;
+            x: 8px;
             y: (parent.height - self.height) / 2;
-            width: 36px;
-            height: 36px;
-            border-radius: 18px;
-            background: root.data.active ? Theme.primary-soft : Theme.container-hi;
+            width: 38px;
+            height: 38px;
+            border-radius: 19px;
+            background: root.data.active ? #ffffff44 : Theme.container-hi;
             animate background { duration: 220ms; }
-            Glyph {
-                text: root.data.glyph;
-                color: root.data.active ? Theme.on-primary : (root.data.dim ? Theme.muted : Theme.text);
+            Icon {
+                x: 9px;
+                y: 9px;
+                width: 20px;
+                height: 20px;
+                name: root.data.glyph;
+                tint: root.data.active ? Theme.on-primary : (root.data.dim ? Theme.muted : Theme.text);
             }
         }
         VerticalLayout {
-            x: 52px;
-            width: parent.width - 58px;
+            x: 56px;
+            width: parent.width - 62px;
             alignment: center;
+            spacing: 1px;
             Text {
                 text: root.data.title;
                 font-size: 12px;
-                font-weight: 500;
+                font-weight: 600;
                 color: root.data.active ? Theme.on-primary : (root.data.dim ? Theme.muted : Theme.text);
                 overflow: elide;
             }
             Text {
                 text: root.data.subtitle;
                 font-size: 10px;
-                color: root.data.active ? Theme.on-primary : Theme.muted;
+                color: root.data.active ? #561f0fcc : Theme.muted;
                 overflow: elide;
             }
         }
@@ -314,26 +389,29 @@ component EditTile inherits Rectangle {
     property <bool> far;
     property <length> sx;
     property <length> sy;
-    height: 50px;
-    border-radius: 25px;
+    height: 54px;
+    border-radius: 27px;
     background: Theme.container;
+    border-width: 1px;
+    border-color: Theme.stroke;
     opacity: root.ghost ? 0.3 : 1;
     animate opacity { duration: 120ms; }
 
     Rectangle {
-        x: 7px;
+        x: 8px;
         y: (parent.height - self.height) / 2;
-        width: 36px;
-        height: 36px;
-        border-radius: 18px;
+        width: 38px;
+        height: 38px;
+        border-radius: 19px;
         background: Theme.container-hi;
-        Glyph { text: root.data.glyph; color: Theme.text; }
+        Icon { x: 9px; y: 9px; width: 20px; height: 20px; name: root.data.glyph; tint: Theme.text; }
     }
     VerticalLayout {
-        x: 52px;
-        width: parent.width - 58px;
+        x: 56px;
+        width: parent.width - 62px;
         alignment: center;
-        Text { text: root.data.title; font-size: 12px; font-weight: 500; color: Theme.text; overflow: elide; }
+        spacing: 1px;
+        Text { text: root.data.title; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
         Text { text: root.data.subtitle; font-size: 10px; color: Theme.muted; overflow: elide; }
     }
     ta := TouchArea {
@@ -368,81 +446,85 @@ component EditTile inherits Rectangle {
 
 component AddTile inherits Rectangle {
     callback clicked;
-    height: 50px;
-    border-radius: 25px;
+    height: 54px;
+    border-radius: 27px;
     border-width: 1.5px;
     border-color: ta.pressed ? Theme.primary : Theme.container-hi;
     background: transparent;
     animate border-color { duration: 150ms; }
-    Glyph { x: 7px; width: 36px; height: parent.height; text: "\u{E710}"; color: Theme.primary; }
-    Text { x: 52px; height: parent.height; vertical-alignment: center; text: "New launcher"; font-size: 12px; color: Theme.text; }
+    Icon { x: 17px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; name: "add"; tint: Theme.primary; }
+    Text { x: 56px; height: parent.height; vertical-alignment: center; text: "New launcher"; font-size: 12px; font-weight: 500; color: Theme.text; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
 component VolumeBar inherits Rectangle {
     in-out property <float> value;
     callback changed(float);
-    height: 34px;
-    border-radius: 17px;
-    background: Theme.container-hi;
+    height: 40px;
+    border-radius: 20px;
+    background: Theme.container;
+    border-width: 1px;
+    border-color: Theme.stroke;
     opacity: Motion.shown ? 1 : 0;
     animate opacity { duration: 280ms * Motion.speed; delay: 70ms; easing: ease-out; }
+    clip: true;
 
-    property <length> thumb-x: 10px + root.value * (root.width - 20px);
+    property <length> fill-w: 20px + root.value * (root.width - 20px);
 
     function set(x: float) {
-        root.value = Math.min(Math.max(x, 0), 1);
+        root.value = Math.min(Math.max((x - 20px) / (root.width - 40px), 0), 1);
         root.changed(root.value);
     }
 
     Rectangle {
         x: 0;
-        width: Math.max(thumb-x - 4px, 0px);
+        width: fill-w;
         height: parent.height;
         border-radius: parent.height / 2;
-        background: Theme.primary;
+        background: Theme.primary-grad;
         animate width { duration: ta.pressed ? 0ms : 140ms; easing: Theme.smooth; }
     }
-    Rectangle {
-        x: thumb-x - self.width / 2;
+    Icon {
+        x: 14px;
         y: (parent.height - self.height) / 2;
-        width: ta.pressed ? 3px : 4px;
-        height: ta.pressed ? 26px : 22px;
-        border-radius: 2px;
-        background: Theme.text;
-        animate x { duration: ta.pressed ? 0ms : 140ms; easing: Theme.smooth; }
-        animate height { duration: 120ms; }
+        width: 20px;
+        height: 20px;
+        name: root.value < 0.01 ? "volume_off" : "volume_up";
+        tint: Theme.on-primary;
     }
-    Glyph {
-        x: parent.width - 34px;
-        width: 34px;
-        text: root.value < 0.01 ? "\u{E74F}" : "\u{E767}";
-        color: Theme.text;
+    Text {
+        x: parent.width - self.width - 16px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: Math.round(root.value * 100) + "%";
+        font-size: 11px;
+        font-weight: 600;
+        color: root.value > 0.9 ? Theme.on-primary : Theme.muted;
     }
     ta := TouchArea {
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
-                root.set((self.mouse-x - 10px) / (root.width - 20px));
+                root.set(self.mouse-x);
             }
         }
         moved => {
             if (self.pressed) {
-                root.set((self.mouse-x - 10px) / (root.width - 20px));
+                root.set(self.mouse-x);
             }
         }
     }
 }
 
 component PillTab inherits Rectangle {
-    in property <string> glyph;
+    in property <string> icon;
     in property <string> text;
     in property <bool> active;
     callback clicked;
     HorizontalLayout {
         alignment: center;
         spacing: 6px;
-        Glyph { text: root.glyph; width: 18px; font-size: 14px; color: root.active ? Theme.on-primary : Theme.muted; animate color { duration: 200ms; } }
-        Text { text: root.text; font-size: 11px; font-weight: 500; vertical-alignment: center; color: root.active ? Theme.on-primary : Theme.muted; animate color { duration: 200ms; } }
+        Icon { name: root.icon; width: 18px; height: 18px; y: (parent.height - self.height) / 2; tint: root.active ? Theme.on-primary : Theme.muted; animate colorize { duration: 200ms; } }
+        Text { text: root.text; font-size: 11px; font-weight: 600; vertical-alignment: center; color: root.active ? Theme.on-primary : Theme.muted; animate color { duration: 200ms; } }
     }
     TouchArea { clicked => { root.clicked(); } }
 }
@@ -450,9 +532,11 @@ component PillTab inherits Rectangle {
 component TabPill inherits Rectangle {
     in property <int> current;
     callback picked(int);
-    height: 40px;
-    border-radius: 20px;
+    height: 44px;
+    border-radius: 22px;
     background: Theme.container;
+    border-width: 1px;
+    border-color: Theme.stroke;
     property <length> tw: (self.width - 8px) / 3;
     Rectangle {
         x: 4px + root.current * root.tw;
@@ -460,33 +544,33 @@ component TabPill inherits Rectangle {
         width: root.tw;
         height: parent.height - 8px;
         border-radius: self.height / 2;
-        background: Theme.primary;
-        animate x { duration: 280ms * Motion.speed; easing: Theme.smooth; }
+        background: Theme.primary-grad;
+        animate x { duration: 300ms * Motion.speed; easing: Theme.smooth; }
     }
-    PillTab { x: 4px; y: 4px; width: root.tw; height: parent.height - 8px; glyph: "\u{E787}"; text: "Calendar"; active: root.current == 0; clicked => { root.picked(0); } }
-    PillTab { x: 4px + root.tw; y: 4px; width: root.tw; height: parent.height - 8px; glyph: "\u{E9D9}"; text: "System"; active: root.current == 1; clicked => { root.picked(1); } }
-    PillTab { x: 4px + 2 * root.tw; y: 4px; width: root.tw; height: parent.height - 8px; glyph: "\u{E774}"; text: "Translate"; active: root.current == 2; clicked => { root.picked(2); } }
+    PillTab { x: 4px; y: 4px; width: root.tw; height: parent.height - 8px; icon: "calendar_month"; text: "Calendar"; active: root.current == 0; clicked => { root.picked(0); } }
+    PillTab { x: 4px + root.tw; y: 4px; width: root.tw; height: parent.height - 8px; icon: "monitoring"; text: "System"; active: root.current == 1; clicked => { root.picked(1); } }
+    PillTab { x: 4px + 2 * root.tw; y: 4px; width: root.tw; height: parent.height - 8px; icon: "translate"; text: "Translate"; active: root.current == 2; clicked => { root.picked(2); } }
 }
 
 component LangButton inherits Rectangle {
     in property <string> text;
     callback clicked;
-    height: 32px;
-    border-radius: ta.pressed ? 10px : 16px;
+    height: 34px;
+    border-radius: ta.pressed ? 11px : 17px;
     background: Theme.container-hi;
     animate border-radius { duration: 150ms; easing: Theme.smooth; }
     Text {
-        x: 12px;
-        width: parent.width - 34px;
+        x: 14px;
+        width: parent.width - 40px;
         height: parent.height;
         vertical-alignment: center;
         text: root.text;
         font-size: 11px;
-        font-weight: 500;
+        font-weight: 600;
         color: Theme.text;
         overflow: elide;
     }
-    Glyph { x: parent.width - 26px; width: 20px; height: parent.height; text: "\u{E70D}"; font-size: 10px; color: Theme.muted; }
+    Icon { x: parent.width - 28px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; name: "expand_more"; tint: Theme.muted; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -504,7 +588,7 @@ component Hero inherits Rectangle {
     callback power();
     callback pick-banner();
     callback pick-pfp();
-    height: editable ? 150px : 168px;
+    height: editable ? 154px : 174px;
     opacity: Motion.shown ? 1 : 0;
     animate opacity { duration: 280ms * Motion.speed; easing: ease-out; }
 
@@ -512,7 +596,7 @@ component Hero inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: 116px;
+        height: 118px;
         image-fit: fill;
         source: root.banner;
     }
@@ -520,90 +604,111 @@ component Hero inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: 116px;
-        border-radius: 20px;
-        background: @linear-gradient(135deg, #7a3b2a 0%, #c46b4f 100%);
+        height: 118px;
+        border-radius: 22px;
+        background: @linear-gradient(135deg, #8a4630 0%, #d1775a 55%, #e9a07f 100%);
+    }
+    // depth: soft darkening toward the bottom of the banner
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 118px;
+        border-radius: 22px;
+        background: @linear-gradient(180deg, #00000000 35%, #00000066 100%);
+        border-width: 1px;
+        border-color: #ffffff14;
     }
 
     if root.editable: Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 40px;
-        width: 150px;
-        height: 34px;
-        border-radius: bt.pressed ? 10px : 17px;
-        background: #000000aa;
+        y: 38px;
+        width: 158px;
+        height: 36px;
+        border-radius: bt.pressed ? 11px : 18px;
+        background: #000000b0;
         animate border-radius { duration: 150ms; easing: Theme.smooth; }
         HorizontalLayout {
             alignment: center;
-            spacing: 6px;
-            Glyph { text: "\u{E8B9}"; color: white; width: 20px; }
-            Text { text: "Change banner"; color: white; font-size: 12px; vertical-alignment: center; }
+            spacing: 8px;
+            Icon { name: "image"; tint: white; y: (parent.height - self.height) / 2; width: 18px; height: 18px; }
+            Text { text: "Change banner"; color: white; font-size: 12px; font-weight: 500; vertical-alignment: center; }
         }
         bt := TouchArea { clicked => { root.pick-banner(); } }
     }
 
+    // profile picture with gradient ring
     Rectangle {
         x: 12px;
-        y: 82px;
-        width: 70px;
-        height: 70px;
-        border-radius: 35px;
-        background: Theme.surface;
+        y: 84px;
+        width: 74px;
+        height: 74px;
+        border-radius: 37px;
+        background: Theme.primary-grad;
+    }
+    Rectangle {
+        x: 15px;
+        y: 87px;
+        width: 68px;
+        height: 68px;
+        border-radius: 34px;
+        background: Theme.bg-top;
     }
     if root.has-pfp: Image {
-        x: 15px;
-        y: 85px;
+        x: 17px;
+        y: 89px;
         width: 64px;
         height: 64px;
         source: root.pfp;
     }
     if !root.has-pfp: Rectangle {
-        x: 15px;
-        y: 85px;
+        x: 17px;
+        y: 89px;
         width: 64px;
         height: 64px;
         border-radius: 32px;
-        background: Theme.primary;
-        Glyph { text: "\u{E77B}"; color: Theme.on-primary; font-size: 26px; }
+        background: Theme.container-hi;
+        Icon { x: 16px; y: 16px; width: 32px; height: 32px; name: "person"; tint: Theme.primary; }
     }
     if root.editable: TouchArea {
-        x: 15px;
-        y: 85px;
+        x: 17px;
+        y: 89px;
         width: 64px;
         height: 64px;
         clicked => { root.pick-pfp(); }
         Rectangle {
             border-radius: 32px;
             background: #00000088;
-            Glyph { text: "\u{E8B9}"; color: white; font-size: 20px; }
+            Icon { x: 20px; y: 20px; width: 24px; height: 24px; name: "photo_camera"; tint: white; }
         }
     }
 
     if !root.editable: VerticalLayout {
-        x: 92px;
-        y: 120px;
-        width: parent.width - 92px - 122px;
-        height: 40px;
+        x: 96px;
+        y: 124px;
+        width: parent.width - 96px - 124px;
+        height: 44px;
         alignment: center;
-        Text { text: root.greeting; font-size: 14px; font-weight: 600; color: Theme.text; overflow: elide; }
+        spacing: 3px;
+        Text { text: root.greeting; font-size: 15px; font-weight: 600; color: Theme.text; overflow: elide; }
         Text { text: root.uptime; font-size: 10px; color: Theme.muted; }
     }
     if !root.editable: HorizontalLayout {
-        x: parent.width - 114px;
-        y: 123px;
-        width: 114px;
-        height: 34px;
+        x: parent.width - 120px;
+        y: 129px;
+        width: 120px;
+        height: 36px;
         spacing: 6px;
-        RoundButton { glyph: "\u{E72C}"; clicked => { root.refresh(); } }
-        RoundButton { glyph: "\u{E713}"; fill: Theme.container-hi; clicked => { root.edit(); } }
-        RoundButton { glyph: "\u{E7E8}"; fill: Theme.danger; fg: white; clicked => { root.power(); } }
+        RoundButton { icon: "refresh"; clicked => { root.refresh(); } }
+        RoundButton { icon: "settings"; fill: Theme.container-hi; clicked => { root.edit(); } }
+        RoundButton { icon: "power_settings_new"; fill: Theme.danger; fg: white; clicked => { root.power(); } }
     }
 }
 
 export component Sidebar inherits Window {
     no-frame: true;
     always-on-top: root.pinned;
-    background: Theme.surface;
+    background: @linear-gradient(180deg, Theme.bg-top 0%, Theme.bg-bottom 100%);
     title: "latteify-panel";
     default-font-family: "Gabarito";
     default-font-size: 13px;
@@ -612,6 +717,7 @@ export component Sidebar inherits Window {
     // pages: 0 main (with dock), 1 customize, 2 quick-tile editor
     in-out property <bool> pinned: true;
     in-out property <int> page: 0;
+    in-out property <bool> expanded: false;
 
     in property <string> greeting;
     in property <string> uptime;
@@ -621,6 +727,7 @@ export component Sidebar inherits Window {
     in-out property <float> volume;
     in property <[TileData]> tiles;
     in property <[Notif]> notifications;
+    in property <string> notif-note;
     in-out property <image> banner;
     in-out property <bool> has-banner;
     in-out property <image> pfp;
@@ -678,6 +785,7 @@ export component Sidebar inherits Window {
     callback tile-clicked(string);
     callback section-toggled(string);
     callback clear-notifications();
+    callback notif-dismiss(string);
     callback pick-banner();
     callback pick-pfp();
     callback username-changed(string);
@@ -770,106 +878,155 @@ export component Sidebar inherits Window {
                 }
 
                 Rectangle {
-                    height: root.tiles.length == 0 ? 0px : Math.ceil(root.tiles.length / 2) * 58px - 8px;
+                    height: root.tiles.length == 0 ? 0px : Math.ceil(root.tiles.length / 2) * 62px - 8px;
                     for t[i] in root.tiles: Tile {
                         order: i;
                         data: t;
                         width: (parent.width - 8px) / 2;
                         x: Math.mod(i, 2) * (self.width + 8px);
-                        y: Math.floor(i / 2) * 58px;
+                        y: Math.floor(i / 2) * 62px;
                         clicked => { root.tile-clicked(t.id); }
                     }
                 }
 
-                if root.show-notifs: Flickable {
-                    height: 112px;
-                    viewport-width: self.width;
-                    viewport-height: Math.max(root.notifications.length * 60px, 112px);
-                    for n[i] in root.notifications: Rectangle {
-                        y: i * 60px;
+                // ---- notifications (collapses when the dock is expanded) ----
+                Rectangle {
+                    height: (root.show-notifs && !root.expanded) ? 186px : 0px;
+                    opacity: (root.show-notifs && !root.expanded) ? 1 : 0;
+                    clip: true;
+                    animate height { duration: 320ms * Motion.speed; easing: Theme.smooth; }
+                    animate opacity { duration: 200ms * Motion.speed; }
+
+                    Flickable {
+                        x: 0;
+                        y: 0;
                         width: parent.width;
-                        height: 52px;
-                        border-radius: 18px;
-                        background: Theme.container;
-                        opacity: Motion.shown ? 1 : 0;
-                        animate opacity { duration: 300ms * Motion.speed; delay: 150ms + i * 40ms; easing: ease-out; }
-                        Rectangle {
-                            x: 8px;
-                            y: (parent.height - self.height) / 2;
-                            width: 34px;
-                            height: 34px;
-                            border-radius: 17px;
-                            background: Theme.container-hi;
-                            Glyph { text: "\u{E7F4}"; color: Theme.text; }
+                        height: 138px;
+                        viewport-width: self.width;
+                        viewport-height: Math.max(root.notifications.length * 70px, 138px);
+                        for n[i] in root.notifications: Rectangle {
+                            y: i * 70px;
+                            width: parent.width;
+                            height: 62px;
+                            border-radius: 20px;
+                            background: Theme.container;
+                            border-width: 1px;
+                            border-color: Theme.stroke;
+                            opacity: Motion.shown ? 1 : 0;
+                            animate opacity { duration: 300ms * Motion.speed; delay: 150ms + i * 40ms; easing: ease-out; }
+                            Rectangle {
+                                x: 10px;
+                                y: (parent.height - self.height) / 2;
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 19px;
+                                background: Theme.container-hi;
+                                Icon { x: 9px; y: 9px; width: 20px; height: 20px; name: "notifications"; tint: Theme.primary; }
+                            }
+                            Text { x: 58px; y: 8px; width: parent.width - 120px; text: n.app; font-size: 10px; font-weight: 500; color: Theme.primary; overflow: elide; }
+                            Text { x: parent.width - self.width - 36px; y: 8px; text: n.time; font-size: 10px; color: Theme.muted; }
+                            Text { x: 58px; y: 23px; width: parent.width - 98px; text: n.title; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                            Text { x: 58px; y: 40px; width: parent.width - 98px; text: n.body; font-size: 10px; color: Theme.muted; overflow: elide; }
+                            Rectangle {
+                                x: parent.width - 32px;
+                                y: 6px;
+                                width: 24px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: xa.has-hover ? Theme.container-hi : transparent;
+                                Icon { x: 5px; y: 5px; width: 14px; height: 14px; name: "close"; tint: Theme.muted; }
+                                xa := TouchArea { clicked => { root.notif-dismiss(n.id); } }
+                            }
                         }
-                        Text { x: 52px; y: 9px; text: n.app; font-size: 10px; color: Theme.muted; }
-                        Text { x: parent.width - self.width - 14px; y: 9px; text: n.time; font-size: 10px; color: Theme.muted; }
+                    }
+
+                    Rectangle {
+                        y: 148px;
+                        width: parent.width;
+                        height: 38px;
+                        Rectangle {
+                            x: 0;
+                            width: 64px;
+                            border-radius: 19px;
+                            background: Theme.primary-grad;
+                            Icon { x: 22px; y: 9px; width: 20px; height: 20px; name: "notifications"; tint: Theme.on-primary; }
+                        }
                         Text {
-                            x: 52px;
-                            y: 24px;
-                            width: parent.width - 66px;
-                            text: n.title;
+                            x: 72px;
+                            width: parent.width - 72px - 46px;
+                            height: parent.height;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            text: root.notif-note != "" ? root.notif-note : root.notifications.length + " notifications";
                             font-size: 12px;
                             font-weight: 500;
                             color: Theme.text;
                             overflow: elide;
                         }
+                        RoundButton {
+                            x: parent.width - self.width;
+                            y: 1px;
+                            width: 38px;
+                            height: 36px;
+                            icon: "delete";
+                            clicked => { root.clear-notifications(); }
+                        }
                     }
                 }
 
-                if root.show-notifs: Rectangle {
-                    height: 38px;
-                    opacity: Motion.shown ? 1 : 0;
-                    animate opacity { duration: 280ms * Motion.speed; delay: 200ms; easing: ease-out; }
+                // date line = expand / collapse the dock
+                Rectangle {
+                    height: 30px;
                     Rectangle {
-                        x: 0;
-                        width: 64px;
-                        border-radius: 19px;
-                        background: Theme.primary;
-                        Glyph { text: "\u{E8BD}"; color: Theme.on-primary; }
-                    }
-                    Text {
                         width: parent.width;
                         height: parent.height;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        text: root.notifications.length + " notifications";
-                        font-size: 12px;
-                        color: Theme.text;
+                        border-radius: 15px;
+                        background: da.has-hover ? #ffffff0a : transparent;
                     }
-                    RoundButton {
-                        x: parent.width - self.width;
-                        y: 2px;
-                        width: 36px;
-                        glyph: "\u{E74D}";
-                        clicked => { root.clear-notifications(); }
+                    Icon {
+                        x: 4px;
+                        y: (parent.height - self.height) / 2;
+                        width: 22px;
+                        height: 22px;
+                        name: root.expanded ? "expand_more" : "expand_less";
+                        tint: Theme.primary;
                     }
-                }
-
-                // date line
-                Rectangle {
-                    height: 22px;
-                    Glyph { x: 0; width: 22px; height: parent.height; text: "\u{E70E}"; color: Theme.muted; font-size: 12px; }
                     Text {
-                        x: 26px;
-                        width: parent.width - 26px;
+                        x: 34px;
+                        width: parent.width - 34px - 110px;
                         height: parent.height;
                         vertical-alignment: center;
                         text: root.date-text;
                         font-size: 12px;
+                        font-weight: 500;
                         color: Theme.text;
                         overflow: elide;
                     }
+                    Text {
+                        x: parent.width - self.width - 10px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: root.expanded ? "Show notifications" : "Expand";
+                        font-size: 10px;
+                        color: Theme.muted;
+                    }
+                    da := TouchArea { clicked => { root.expanded = !root.expanded; } }
                 }
 
-                // ---- dock content (calendar / system / translator) ----
+                // ---- dock card (calendar / system / translator) ----
                 Rectangle {
                     vertical-stretch: 1;
+                    border-radius: 26px;
+                    background: Theme.container-dim;
+                    border-width: 1px;
+                    border-color: Theme.stroke;
                     clip: true;
 
                     dflick := Flickable {
-                        width: parent.width;
-                        height: parent.height;
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height - 20px;
                         viewport-width: self.width;
                         viewport-height: root.dock-h;
 
@@ -886,9 +1043,9 @@ export component Sidebar inherits Window {
                             VerticalLayout {
                                 spacing: 8px;
                                 HorizontalLayout {
-                                    height: 34px;
+                                    height: 36px;
                                     spacing: 6px;
-                                    RoundButton { glyph: "\u{E76B}"; clicked => { root.cal-shift(-1); } }
+                                    RoundButton { icon: "chevron_left"; clicked => { root.cal-shift(-1); } }
                                     Text {
                                         horizontal-stretch: 1;
                                         horizontal-alignment: center;
@@ -898,8 +1055,8 @@ export component Sidebar inherits Window {
                                         font-weight: 600;
                                         color: Theme.text;
                                     }
-                                    RoundButton { glyph: "\u{E76C}"; clicked => { root.cal-shift(1); } }
-                                    Chip { width: 60px; text: "Today"; clicked => { root.cal-today(); } }
+                                    RoundButton { icon: "chevron_right"; clicked => { root.cal-shift(1); } }
+                                    Chip { width: 60px; height: 36px; text: "Today"; clicked => { root.cal-today(); } }
                                 }
                                 cal := Rectangle {
                                     height: 294px;
@@ -912,6 +1069,7 @@ export component Sidebar inherits Window {
                                         vertical-alignment: center;
                                         text: d;
                                         font-size: 11px;
+                                        font-weight: 500;
                                         color: Theme.muted;
                                     }
                                     for c[i] in root.cal-cells: Rectangle {
@@ -925,7 +1083,7 @@ export component Sidebar inherits Window {
                                             width: 36px;
                                             height: 36px;
                                             border-radius: 18px;
-                                            background: c.today ? Theme.primary : transparent;
+                                            background: c.today ? Theme.primary-grad : transparent;
                                         }
                                         Text {
                                             width: parent.width;
@@ -935,7 +1093,7 @@ export component Sidebar inherits Window {
                                             text: c.day;
                                             font-size: 13px;
                                             font-weight: c.today ? 600 : 400;
-                                            color: c.today ? Theme.on-primary : (c.cur ? Theme.text : Theme.muted);
+                                            color: c.today ? Theme.on-primary : (c.cur ? Theme.text : #a8948d77);
                                         }
                                     }
                                 }
@@ -958,24 +1116,27 @@ export component Sidebar inherits Window {
                                     height: 72px;
                                     border-radius: 20px;
                                     background: Theme.container;
+                                    border-width: 1px;
+                                    border-color: Theme.stroke;
                                     Rectangle {
                                         x: 12px;
-                                        y: 14px;
+                                        y: 13px;
                                         width: 120px;
-                                        height: 44px;
-                                        border-radius: 8px;
+                                        height: 46px;
+                                        border-radius: 10px;
                                         background: Theme.container-dim;
                                         clip: true;
                                         for b[j] in m.bars: Rectangle {
                                             x: j * 3px;
                                             width: 2px;
-                                            height: Math.max(b, 0.02) * 44px;
-                                            y: 44px - self.height;
+                                            height: Math.max(b, 0.03) * 44px;
+                                            y: 45px - self.height;
+                                            border-radius: 1px;
                                             background: m.color;
                                         }
                                     }
-                                    Text { x: 146px; y: 8px; text: m.name; font-size: 13px; font-weight: 600; color: Theme.text; }
-                                    Text { x: 146px; y: 26px; width: parent.width - 156px; text: m.sub; font-size: 10px; color: Theme.muted; overflow: elide; }
+                                    Text { x: 146px; y: 9px; text: m.name; font-size: 13px; font-weight: 600; color: Theme.text; }
+                                    Text { x: 146px; y: 27px; width: parent.width - 156px; text: m.sub; font-size: 10px; color: Theme.muted; overflow: elide; }
                                     Text { x: 146px; y: 42px; text: m.value; font-size: 16px; font-weight: 600; color: m.color; }
                                 }
                             }
@@ -1003,10 +1164,10 @@ export component Sidebar inherits Window {
                                 }
 
                                 HorizontalLayout {
-                                    height: 32px;
+                                    height: 34px;
                                     spacing: 6px;
                                     LangButton { text: root.tr-from-name; clicked => { root.tr-dd = 1; } }
-                                    RoundButton { height: 32px; glyph: "\u{E8AB}"; clicked => { root.tr-swap(); } }
+                                    RoundButton { height: 34px; width: 38px; icon: "swap_horiz"; clicked => { root.tr-swap(); } }
                                     LangButton { text: root.tr-to-name; clicked => { root.tr-dd = 2; } }
                                 }
 
@@ -1014,6 +1175,8 @@ export component Sidebar inherits Window {
                                     height: 100px;
                                     border-radius: 20px;
                                     background: Theme.container;
+                                    border-width: 1px;
+                                    border-color: Theme.stroke;
                                     if root.tr-input == "": Text {
                                         x: 16px;
                                         y: 12px;
@@ -1038,7 +1201,7 @@ export component Sidebar inherits Window {
 
                                 Action {
                                     text: root.tr-busy ? "Translating..." : "Translate";
-                                    fill: root.tr-busy ? Theme.container-hi : Theme.primary;
+                                    fill: root.tr-busy ? Theme.container-hi : Theme.primary-grad;
                                     fg: root.tr-busy ? Theme.muted : Theme.on-primary;
                                     height: 40px;
                                     clicked => { if (!root.tr-busy) { root.tr-translate(); } }
@@ -1048,6 +1211,8 @@ export component Sidebar inherits Window {
                                     height: 100px;
                                     border-radius: 20px;
                                     background: Theme.container;
+                                    border-width: 1px;
+                                    border-color: Theme.stroke;
                                     TextInput {
                                         x: 16px;
                                         y: 12px;
@@ -1100,18 +1265,18 @@ export component Sidebar inherits Window {
 
                     // invisible-scroll fades
                     Rectangle {
-                        y: 0px;
+                        y: 1px;
                         width: parent.width;
                         height: 22px;
-                        background: @linear-gradient(180deg, Theme.surface 0%, Theme.surface.with-alpha(0) 100%);
+                        background: @linear-gradient(180deg, Theme.container-dim 0%, Theme.container-dim.with-alpha(0) 100%);
                         opacity: dflick.viewport-y < -2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
                     Rectangle {
-                        y: parent.height - 22px;
+                        y: parent.height - 23px;
                         width: parent.width;
                         height: 22px;
-                        background: @linear-gradient(180deg, Theme.surface.with-alpha(0) 0%, Theme.surface 100%);
+                        background: @linear-gradient(180deg, Theme.container-dim.with-alpha(0) 0%, Theme.container-dim 100%);
                         opacity: dflick.viewport-y > -(dflick.viewport-height - dflick.height) + 2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
@@ -1145,11 +1310,11 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: parent.height;
                         viewport-width: self.width;
-                        viewport-height: 720px;
+                        viewport-height: 740px;
 
                         VerticalLayout {
                             width: cflick.viewport-width;
-                            height: 720px;
+                            height: 740px;
                             spacing: 10px;
 
                             Hero {
@@ -1176,24 +1341,26 @@ export component Sidebar inherits Window {
                                 edited(t) => { root.username-changed(t); }
                             }
 
-                            NavRow { glyph: "\u{E8FD}"; text: "Edit quick tiles and launchers"; clicked => { root.page = 2; } }
+                            NavRow { icon: "apps"; text: "Edit quick tiles and launchers"; clicked => { root.page = 2; } }
 
-                            Text { text: "Sections"; font-size: 11px; color: Theme.muted; height: 14px; }
+                            Text { text: "Sections"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
                             SwitchRow { text: "Volume slider"; on: root.show-volume; toggled => { root.section-toggled("volume"); } }
                             SwitchRow { text: "Notifications"; on: root.show-notifs; toggled => { root.section-toggled("notifs"); } }
 
-                            Text { text: "General"; font-size: 11px; color: Theme.muted; height: 14px; }
+                            Text { text: "General"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
                             SwitchRow { text: "Start with Windows"; on: root.autostart; toggled => { root.autostart-toggled(); } }
 
                             Rectangle {
-                                height: 62px;
-                                border-radius: 20px;
+                                height: 64px;
+                                border-radius: 22px;
                                 background: Theme.container;
-                                Text { x: 16px; y: 10px; text: "Hot corner delay"; font-size: 12px; color: Theme.text; }
-                                Text { x: parent.width - self.width - 16px; y: 10px; text: root.corner-label; font-size: 12px; color: Theme.primary; }
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 11px; text: "Hot corner delay"; font-size: 12px; font-weight: 500; color: Theme.text; }
+                                Text { x: parent.width - self.width - 18px; y: 11px; text: root.corner-label; font-size: 12px; font-weight: 600; color: Theme.primary; }
                                 Slide {
                                     x: 12px;
-                                    y: 30px;
+                                    y: 31px;
                                     width: parent.width - 24px;
                                     value: root.corner-v;
                                     changed(v) => { root.corner-changed(v); }
@@ -1201,13 +1368,15 @@ export component Sidebar inherits Window {
                             }
 
                             Rectangle {
-                                height: 70px;
-                                border-radius: 20px;
+                                height: 72px;
+                                border-radius: 22px;
                                 background: Theme.container;
-                                Text { x: 16px; y: 10px; text: "Animations"; font-size: 12px; color: Theme.text; }
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 11px; text: "Animations"; font-size: 12px; font-weight: 500; color: Theme.text; }
                                 HorizontalLayout {
                                     x: 12px;
-                                    y: 32px;
+                                    y: 33px;
                                     width: parent.width - 24px;
                                     height: 30px;
                                     spacing: 6px;
@@ -1218,7 +1387,7 @@ export component Sidebar inherits Window {
                             }
 
                             Action {
-                                height: 42px;
+                                height: 44px;
                                 text: root.reset-armed ? "Tap again to reset everything" : "Reset all settings";
                                 fill: root.reset-armed ? Theme.danger : Theme.container-hi;
                                 fg: root.reset-armed ? white : Theme.text;
@@ -1238,7 +1407,7 @@ export component Sidebar inherits Window {
                         y: 0px;
                         width: parent.width;
                         height: 22px;
-                        background: @linear-gradient(180deg, Theme.surface 0%, Theme.surface.with-alpha(0) 100%);
+                        background: @linear-gradient(180deg, Theme.bg-top 0%, Theme.bg-top.with-alpha(0) 100%);
                         opacity: cflick.viewport-y < -2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
@@ -1246,7 +1415,7 @@ export component Sidebar inherits Window {
                         y: parent.height - 22px;
                         width: parent.width;
                         height: 22px;
-                        background: @linear-gradient(180deg, Theme.surface.with-alpha(0) 0%, Theme.surface 100%);
+                        background: @linear-gradient(180deg, Theme.bg-bottom.with-alpha(0) 0%, Theme.bg-bottom 100%);
                         opacity: cflick.viewport-y > -(cflick.viewport-height - cflick.height) + 2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
@@ -1278,39 +1447,43 @@ export component Sidebar inherits Window {
                     vertical-stretch: 1;
                     property <length> tw: (self.width - 8px) / 2;
                     property <length> zone-a-y: 22px;
-                    property <length> label-b-y: zone-a-y + 224px + 18px;
+                    property <length> label-b-y: zone-a-y + 248px + 18px;
                     property <length> zone-b-y: label-b-y + 22px;
 
                     function slot(zone-y: length, n: int) -> float {
-                        return Math.min(Math.max(Math.floor((root.drag-y - zone-y) / 58px) * 2 + (root.drag-x > self.width / 2 ? 1 : 0), 0), n);
+                        return Math.min(Math.max(Math.floor((root.drag-y - zone-y) / 62px) * 2 + (root.drag-x > self.width / 2 ? 1 : 0), 0), n);
                     }
 
-                    Text { x: 4px; y: 0px; text: "Active  " + root.edit-active.length + "/8"; font-size: 11px; color: Theme.muted; }
+                    Text { x: 4px; y: 0px; text: "Active  " + root.edit-active.length + "/8"; font-size: 11px; font-weight: 500; color: Theme.muted; }
                     Rectangle {
                         y: zone-a-y - 6px;
-                        height: 224px + 12px;
-                        border-radius: 24px;
+                        height: 248px + 12px;
+                        border-radius: 26px;
                         background: Theme.container-dim;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
                     }
                     // 8 empty slots
                     for s in 8: Rectangle {
                         x: Math.mod(s, 2) * (editor.tw + 8px);
-                        y: editor.zone-a-y + Math.floor(s / 2) * 58px;
+                        y: editor.zone-a-y + Math.floor(s / 2) * 62px;
                         width: editor.tw;
-                        height: 50px;
-                        border-radius: 25px;
+                        height: 54px;
+                        border-radius: 27px;
                         border-width: 1px;
                         border-color: Theme.container-hi;
                         background: transparent;
                         visible: s >= root.edit-active.length;
                     }
 
-                    Text { x: 4px; y: label-b-y; text: "Available"; font-size: 11px; color: Theme.muted; }
+                    Text { x: 4px; y: label-b-y; text: "Available"; font-size: 11px; font-weight: 500; color: Theme.muted; }
                     Rectangle {
                         y: zone-b-y - 6px;
                         height: parent.height - zone-b-y + 6px;
-                        border-radius: 24px;
+                        border-radius: 26px;
                         background: (root.drag-id != "" && root.drag-live && root.drag-y >= label-b-y - 8px) ? #ffffff14 : Theme.container-dim;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
                         animate background { duration: 150ms; }
                     }
 
@@ -1318,7 +1491,7 @@ export component Sidebar inherits Window {
                         data: t;
                         width: editor.tw;
                         x: Math.mod(i, 2) * (editor.tw + 8px);
-                        y: editor.zone-a-y + Math.floor(i / 2) * 58px;
+                        y: editor.zone-a-y + Math.floor(i / 2) * 62px;
                         ghost: root.drag-live && root.drag-id == t.id;
                         drag-start => { root.drag-id = t.id; root.drag-title = t.title; root.drag-glyph = t.glyph; root.drag-live = false; }
                         drag-move(px, py) => { root.drag-x = px; root.drag-y = py; root.drag-live = true; }
@@ -1335,7 +1508,7 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: parent.height - editor.zone-b-y;
                         viewport-width: self.width;
-                        viewport-height: Math.max(Math.ceil((root.edit-avail.length + 1) / 2) * 58px, 60px);
+                        viewport-height: Math.max(Math.ceil((root.edit-avail.length + 1) / 2) * 62px, 62px);
                         interactive: root.drag-id == "";
 
                         for t[i] in root.edit-avail: EditTile {
@@ -1343,7 +1516,7 @@ export component Sidebar inherits Window {
                             oy: avail-flick.y + avail-flick.viewport-y;
                             width: editor.tw;
                             x: Math.mod(i, 2) * (editor.tw + 8px);
-                            y: Math.floor(i / 2) * 58px;
+                            y: Math.floor(i / 2) * 62px;
                             ghost: root.drag-live && root.drag-id == t.id;
                             drag-start => { root.drag-id = t.id; root.drag-title = t.title; root.drag-glyph = t.glyph; root.drag-live = false; }
                             drag-move(px, py) => { root.drag-x = px; root.drag-y = py; root.drag-live = true; }
@@ -1357,7 +1530,7 @@ export component Sidebar inherits Window {
                         AddTile {
                             width: editor.tw;
                             x: Math.mod(root.edit-avail.length, 2) * (editor.tw + 8px);
-                            y: Math.floor(root.edit-avail.length / 2) * 58px;
+                            y: Math.floor(root.edit-avail.length / 2) * 62px;
                             clicked => {
                                 root.lf-id = "";
                                 root.lf-name = "";
@@ -1372,10 +1545,10 @@ export component Sidebar inherits Window {
                     if root.drag-id != "" && root.drag-live && root.drag-y < editor.label-b-y - 8px: Rectangle {
                         property <float> idx: editor.slot(editor.zone-a-y, root.edit-active.length);
                         x: Math.mod(idx, 2) * (editor.tw + 8px);
-                        y: editor.zone-a-y + Math.floor(idx / 2) * 58px;
+                        y: editor.zone-a-y + Math.floor(idx / 2) * 62px;
                         width: editor.tw;
-                        height: 50px;
-                        border-radius: 25px;
+                        height: 54px;
+                        border-radius: 27px;
                         border-width: 2px;
                         border-color: Theme.primary;
                         background: transparent;
@@ -1384,21 +1557,21 @@ export component Sidebar inherits Window {
                     // floating tile under the cursor
                     if root.drag-id != "" && root.drag-live: Rectangle {
                         x: Math.min(Math.max(root.drag-x - self.width / 2, 0px), editor.width - self.width);
-                        y: root.drag-y - 25px;
+                        y: root.drag-y - 27px;
                         width: editor.tw;
-                        height: 50px;
-                        border-radius: 25px;
-                        background: Theme.primary;
-                        opacity: 0.92;
-                        Glyph { x: 7px; width: 36px; height: parent.height; text: root.drag-glyph; color: Theme.on-primary; }
+                        height: 54px;
+                        border-radius: 27px;
+                        background: Theme.primary-grad;
+                        opacity: 0.94;
+                        Icon { x: 17px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; name: root.drag-glyph; tint: Theme.on-primary; }
                         Text {
-                            x: 52px;
-                            width: parent.width - 58px;
+                            x: 56px;
+                            width: parent.width - 62px;
                             height: parent.height;
                             vertical-alignment: center;
                             text: root.drag-title;
                             font-size: 12px;
-                            font-weight: 500;
+                            font-weight: 600;
                             color: Theme.on-primary;
                             overflow: elide;
                         }
@@ -1413,11 +1586,13 @@ export component Sidebar inherits Window {
             }
             Rectangle {
                 width: parent.width;
-                height: 410px;
+                height: 420px;
                 y: root.lf-open ? parent.height - self.height : parent.height + 20px;
                 visible: self.y < parent.height;
-                border-radius: 26px;
+                border-radius: 28px;
                 background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.stroke;
                 animate y { duration: 300ms * Motion.speed; easing: Theme.smooth; }
 
                 TouchArea { }
@@ -1427,9 +1602,9 @@ export component Sidebar inherits Window {
                     spacing: 8px;
 
                     Text {
-                        height: 22px;
+                        height: 24px;
                         text: root.lf-id == "" ? "New launcher" : "Edit launcher";
-                        font-size: 16px;
+                        font-size: 17px;
                         font-weight: 600;
                         color: Theme.text;
                     }
@@ -1473,12 +1648,12 @@ export component Sidebar inherits Window {
                     }
 
                     HorizontalLayout {
-                        height: 36px;
+                        height: 38px;
                         spacing: 8px;
                         if root.lf-kind < 2: Action { text: "Browse"; clicked => { root.browse(root.lf-kind); } }
                         Action {
                             text: "Save";
-                            fill: Theme.primary;
+                            fill: Theme.primary-grad;
                             fg: Theme.on-primary;
                             clicked => { root.launcher-save(root.lf-id, root.lf-name, root.lf-kind, root.lf-target); }
                         }
@@ -1504,8 +1679,10 @@ export component Sidebar inherits Window {
             y: (parent.height - self.height) / 2;
             width: 250px;
             height: 380px;
-            border-radius: 26px;
+            border-radius: 28px;
             background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.stroke;
             TouchArea { }
             Text {
                 x: 20px;
@@ -1527,13 +1704,14 @@ export component Sidebar inherits Window {
                     width: parent.width;
                     height: 36px;
                     border-radius: 18px;
-                    background: i == root.tr-from-idx ? Theme.primary : (la.has-hover ? Theme.container-hi : transparent);
+                    background: i == root.tr-from-idx ? Theme.primary-grad : (la.has-hover ? Theme.container-hi : transparent);
                     Text {
                         x: 16px;
                         height: parent.height;
                         vertical-alignment: center;
                         text: name;
                         font-size: 13px;
+                        font-weight: i == root.tr-from-idx ? 600 : 400;
                         color: i == root.tr-from-idx ? Theme.on-primary : Theme.text;
                     }
                     la := TouchArea { clicked => { root.tr-pick(true, i); root.tr-dd = 0; } }
@@ -1551,13 +1729,14 @@ export component Sidebar inherits Window {
                     width: parent.width;
                     height: 36px;
                     border-radius: 18px;
-                    background: i == root.tr-to-idx ? Theme.primary : (lb.has-hover ? Theme.container-hi : transparent);
+                    background: i == root.tr-to-idx ? Theme.primary-grad : (lb.has-hover ? Theme.container-hi : transparent);
                     Text {
                         x: 16px;
                         height: parent.height;
                         vertical-alignment: center;
                         text: name;
                         font-size: 13px;
+                        font-weight: i == root.tr-to-idx ? 600 : 400;
                         color: i == root.tr-to-idx ? Theme.on-primary : Theme.text;
                     }
                     lb := TouchArea { clicked => { root.tr-pick(false, i); root.tr-dd = 0; } }

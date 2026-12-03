@@ -1,15 +1,17 @@
 [package]
 name = "latteify"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [dependencies]
-slint = { version = "1.8", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+slint = { version = "1.8", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "svg"] }
 winreg = "0.52"
 rfd = { version = "0.15", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ureq = { version = "2", features = ["json"] }
 serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tray-icon = { version = "0.19", default-features = false }
 
 [dependencies.windows]
 version = "0.58"

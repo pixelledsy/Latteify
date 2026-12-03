@@ -7,13 +7,14 @@ use slint::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
-    time::{Duration, Instant},
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
     core::{w, PCWSTR},
@@ -49,7 +50,20 @@ use winreg::{
     RegKey,
 };
 
+use tray_icon::{
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    Icon as TrayImage, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+};
+
 slint::include_modules!();
+
+/// Commands coming from the tray icon / menu (handled on the UI thread by the tick timer).
+static TRAY_CMDS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// Notification ids the user cleared (never shown again).
+    static DISMISSED: RefCell<HashSet<i64>> = RefCell::new(HashSet::new());
+}
 
 // ============================================================ constants
 
@@ -385,10 +399,10 @@ fn kind_label(k: i32) -> &'static str {
 
 fn kind_glyph(k: i32) -> &'static str {
     match k {
-        0 => "\u{E71D}",
-        1 => "\u{E8B7}",
-        2 => "\u{E774}",
-        _ => "\u{E7FC}",
+        0 => "apps",
+        1 => "folder",
+        2 => "language",
+        _ => "sports_esports",
     }
 }
 
@@ -851,12 +865,12 @@ fn pick_image(ui: &Sidebar, busy: &Cell<bool>) -> Option<PathBuf> {
 
 fn plain_tile(id: &str, cfg: &Config) -> Option<TileData> {
     let (glyph, title, sub): (String, String, String) = match id {
-        "bluetooth" => ("\u{E702}".into(), "Bluetooth".into(), "Quick tile".into()),
-        "mic" => ("\u{E720}".into(), "Audio input".into(), "Quick tile".into()),
-        "output" => ("\u{E767}".into(), "Audio output".into(), "Quick tile".into()),
-        "night" => ("\u{E706}".into(), "Night Light".into(), "Quick tile".into()),
-        "dark" => ("\u{E708}".into(), "Dark Mode".into(), "Quick tile".into()),
-        "game" => ("\u{E7FC}".into(), "Game Mode".into(), "Quick tile".into()),
+        "bluetooth" => ("bluetooth".into(), "Bluetooth".into(), "Quick tile".into()),
+        "mic" => ("mic".into(), "Audio input".into(), "Quick tile".into()),
+        "output" => ("volume_up".into(), "Audio output".into(), "Quick tile".into()),
+        "night" => ("wb_twilight".into(), "Night Light".into(), "Quick tile".into()),
+        "dark" => ("dark_mode".into(), "Dark Mode".into(), "Quick tile".into()),
+        "game" => ("sports_esports".into(), "Game Mode".into(), "Quick tile".into()),
         _ => {
             let l = cfg.launchers.iter().find(|l| l.id == id)?;
             (kind_glyph(l.kind).into(), l.name.clone(), kind_label(l.kind).into())
@@ -893,12 +907,12 @@ fn build_tiles(cfg: &Config) -> Vec<TileData> {
     cfg.layout
         .iter()
         .filter_map(|id| match id.as_str() {
-            "bluetooth" => Some(mk("bluetooth", "\u{E702}", "Bluetooth", "Open settings", false, true)),
-            "mic" => Some(mk("mic", "\u{E720}", "Audio input", if in_muted { "Muted" } else { "On" }, !in_muted, false)),
-            "output" => Some(mk("output", "\u{E767}", "Audio output", if out_muted { "Muted" } else { "Default device" }, !out_muted, false)),
-            "night" => Some(mk("night", "\u{E706}", "Night Light", "Open settings", false, false)),
-            "dark" => Some(mk("dark", "\u{E708}", "Dark Mode", if dark { "Dark" } else { "Light" }, dark, false)),
-            "game" => Some(mk("game", "\u{E7FC}", "Game Mode", if cfg.game { "Corner off" } else { "Corner on" }, cfg.game, false)),
+            "bluetooth" => Some(mk("bluetooth", "bluetooth", "Bluetooth", "Open settings", false, true)),
+            "mic" => Some(mk("mic", if in_muted { "mic_off" } else { "mic" }, "Audio input", if in_muted { "Muted" } else { "On" }, !in_muted, false)),
+            "output" => Some(mk("output", if out_muted { "volume_off" } else { "volume_up" }, "Audio output", if out_muted { "Muted" } else { "Default device" }, !out_muted, false)),
+            "night" => Some(mk("night", "wb_twilight", "Night Light", "Open settings", false, false)),
+            "dark" => Some(mk("dark", "dark_mode", "Dark Mode", if dark { "Dark" } else { "Light" }, dark, false)),
+            "game" => Some(mk("game", "sports_esports", "Game Mode", if cfg.game { "Corner off" } else { "Corner on" }, cfg.game, false)),
             other => cfg
                 .launchers
                 .iter()
@@ -919,6 +933,300 @@ fn sync_tiles(m: &VecModel<TileData>, new: Vec<TileData>) {
     } else {
         m.set_vec(new);
     }
+}
+
+// ============================================================ real notifications (Windows database)
+
+struct RawNotif {
+    id: i64,
+    app: String,
+    title: String,
+    body: String,
+    arrival: i64,
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Pulls the visible <text> lines out of a toast payload (title first, then body).
+fn toast_texts(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<text") {
+        let after = &rest[i + 5..];
+        let c = after.chars().next().unwrap_or(' ');
+        if !(c == ' ' || c == '>' || c == '/') {
+            rest = after;
+            continue;
+        }
+        let Some(gt) = after.find('>') else { break };
+        if after[..gt].ends_with('/') {
+            rest = &after[gt + 1..];
+            continue;
+        }
+        let start = gt + 1;
+        let Some(end) = after[start..].find("</text>") else { break };
+        let t = decode_entities(&after[start..start + end]).trim().to_string();
+        if !t.is_empty() {
+            out.push(t);
+        }
+        rest = &after[start + end + 7..];
+    }
+    out
+}
+
+fn payload_string(b: &[u8]) -> String {
+    if b.len() >= 2 && (b[1] == 0 || (b[0] == 0xFF && b[1] == 0xFE)) {
+        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u)
+    } else {
+        String::from_utf8_lossy(b).to_string()
+    }
+}
+
+fn app_label(id: &str) -> String {
+    let base = id.split('!').next().unwrap_or(id);
+    let base = base.rsplit(|c| c == '.' || c == '\\' || c == '/').next().unwrap_or(base);
+    let base = base.split('_').next().unwrap_or(base);
+    if base.is_empty() {
+        "App".into()
+    } else {
+        base.to_string()
+    }
+}
+
+fn rel_time(arrival: i64) -> String {
+    if arrival <= 0 {
+        return String::new();
+    }
+    let unix = arrival / 10_000_000 - 11_644_473_600;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let d = (now - unix).max(0);
+    if d < 60 {
+        "now".into()
+    } else if d < 3600 {
+        format!("{}m", d / 60)
+    } else if d < 86400 {
+        format!("{}h", d / 3600)
+    } else {
+        format!("{}d", d / 86400)
+    }
+}
+
+/// Reads the newest toast notifications from Windows' own notification database.
+/// Unofficial: it copies the database first and only reads the copy.
+fn read_notifs() -> Result<Vec<RawNotif>, String> {
+    let local = std::env::var("LOCALAPPDATA").map_err(|_| "Can't find your AppData folder".to_string())?;
+    let src = PathBuf::from(local).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
+    if !src.exists() {
+        return Err("Windows notification database not found".into());
+    }
+    let tmp = std::env::temp_dir().join("latteify-wpn");
+    let _ = fs::create_dir_all(&tmp);
+    for ext in ["", "-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{}", src.display(), ext));
+        let to = tmp.join(format!("wpndatabase.db{ext}"));
+        if from.exists() {
+            let r = fs::copy(&from, &to);
+            if ext.is_empty() {
+                r.map_err(|e| format!("Can't read Windows notifications ({e})"))?;
+            }
+        } else {
+            let _ = fs::remove_file(&to);
+        }
+    }
+    let conn = rusqlite::Connection::open(tmp.join("wpndatabase.db")).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.Id, n.Payload, n.ArrivalTime, h.PrimaryId \
+             FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId \
+             WHERE n.Type = 'toast' ORDER BY n.ArrivalTime DESC LIMIT 80",
+        )
+        .map_err(|e| format!("Unexpected notification database format ({e})"))?;
+    let rows = stmt
+        .query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let payload: rusqlite::types::Value = r.get(1)?;
+            let arrival: Option<i64> = r.get(2)?;
+            let app: Option<String> = r.get(3)?;
+            Ok((id, payload, arrival.unwrap_or(0), app.unwrap_or_default()))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows.flatten() {
+        let (id, payload, arrival, app) = row;
+        let bytes: Vec<u8> = match payload {
+            rusqlite::types::Value::Blob(b) => b,
+            rusqlite::types::Value::Text(t) => t.into_bytes(),
+            _ => continue,
+        };
+        let texts = toast_texts(&payload_string(&bytes));
+        if texts.is_empty() {
+            continue;
+        }
+        out.push(RawNotif {
+            id,
+            app: app_label(&app),
+            title: texts[0].clone(),
+            body: texts.get(1).cloned().unwrap_or_default(),
+            arrival,
+        });
+    }
+    Ok(out)
+}
+
+fn dismiss_ids(ids: &[i64]) {
+    DISMISSED.with(|d| {
+        let mut d = d.borrow_mut();
+        for i in ids {
+            d.insert(*i);
+        }
+        if d.len() > 500 {
+            let mut v: Vec<i64> = d.iter().copied().collect();
+            v.sort();
+            let cut = v.len() - 500;
+            for x in &v[..cut] {
+                d.remove(x);
+            }
+        }
+        let text: String = d.iter().map(|i| format!("{i}\n")).collect();
+        let _ = fs::write(data_dir().join("dismissed.txt"), text);
+    });
+}
+
+fn load_dismissed() {
+    if let Ok(t) = fs::read_to_string(data_dir().join("dismissed.txt")) {
+        DISMISSED.with(|d| {
+            for l in t.lines() {
+                if let Ok(i) = l.trim().parse::<i64>() {
+                    d.borrow_mut().insert(i);
+                }
+            }
+        });
+    }
+}
+
+/// Reads notifications on a background thread, then fills the list on the UI thread.
+fn request_notifs(weak: slint::Weak<Sidebar>) {
+    let dismissed: HashSet<i64> = DISMISSED.with(|d| d.borrow().clone());
+    std::thread::spawn(move || {
+        let res = read_notifs();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            match res {
+                Ok(list) => {
+                    let items: Vec<Notif> = list
+                        .into_iter()
+                        .filter(|n| !dismissed.contains(&n.id))
+                        .take(30)
+                        .map(|n| Notif {
+                            id: n.id.to_string().into(),
+                            app: n.app.into(),
+                            title: n.title.into(),
+                            body: n.body.into(),
+                            time: rel_time(n.arrival).into(),
+                        })
+                        .collect();
+                    ui.set_notif_note("".into());
+                    let m = ui.get_notifications();
+                    if let Some(vm) = m.as_any().downcast_ref::<VecModel<Notif>>() {
+                        vm.set_vec(items);
+                    }
+                }
+                Err(e) => ui.set_notif_note(e.into()),
+            }
+        });
+    });
+}
+
+// ============================================================ tray icon
+
+fn tray_icon_image() -> Option<TrayImage> {
+    let n = 32usize;
+    let mut px = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (dx, dy) = (fx - 16.0, fy - 16.0);
+            let a = (16.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let t = (fx + fy) / 64.0;
+            let mut c = [(255.0 - 15.0 * t) as u8, (198.0 - 40.0 * t) as u8, (178.0 - 44.0 * t) as u8];
+            let in_body = fx > 10.0 && fx < 21.0 && fy > 12.5 && fy < 23.0;
+            let hd = ((fx - 22.0).powi(2) + (fy - 17.5).powi(2)).sqrt();
+            let in_handle = hd > 2.2 && hd < 4.2 && fx > 21.0;
+            let in_saucer = fy > 23.5 && fy < 25.5 && fx > 8.0 && fx < 24.0;
+            if in_body || in_handle || in_saucer {
+                c = [86, 31, 15];
+            }
+            let i = (y * n + x) * 4;
+            px[i] = c[0];
+            px[i + 1] = c[1];
+            px[i + 2] = c[2];
+            px[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    TrayImage::from_rgba(px, n as u32, n as u32).ok()
+}
+
+fn setup_tray(game: bool, auto: bool) -> Option<(tray_icon::TrayIcon, CheckMenuItem, CheckMenuItem)> {
+    let open_i = MenuItem::new("Open Latteify", true, None);
+    let game_i = CheckMenuItem::new("Game Mode (hot corner off)", true, game, None);
+    let auto_i = CheckMenuItem::new("Start with Windows", true, auto, None);
+    let quit_i = MenuItem::new("Quit", true, None);
+    let sep1 = PredefinedMenuItem::separator();
+    let sep2 = PredefinedMenuItem::separator();
+    let menu = Menu::new();
+    menu.append_items(&[&open_i, &sep1, &game_i, &auto_i, &sep2, &quit_i]).ok()?;
+    let (oid, gid, aid, qid) = (
+        open_i.id().clone(),
+        game_i.id().clone(),
+        auto_i.id().clone(),
+        quit_i.id().clone(),
+    );
+    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        let cmd = if e.id == oid {
+            1
+        } else if e.id == gid {
+            2
+        } else if e.id == aid {
+            3
+        } else if e.id == qid {
+            4
+        } else {
+            0
+        };
+        if cmd != 0 {
+            if let Ok(mut q) = TRAY_CMDS.lock() {
+                q.push(cmd);
+            }
+        }
+    }));
+    TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            if let Ok(mut q) = TRAY_CMDS.lock() {
+                q.push(10);
+            }
+        }
+    }));
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip("Latteify")
+        .with_icon(tray_icon_image()?)
+        .build()
+        .ok()?;
+    Some((tray, game_i, auto_i))
 }
 
 // ============================================================ app state
@@ -1138,6 +1446,9 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         (a.geo, a.cfg.anim_scale())
     };
     let (x, y, w, h, off, dpi) = geo;
+    if app.borrow().cfg.show_notifs {
+        request_notifs(ui.as_weak());
+    }
     ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
     ui.window().set_position(PhysicalPosition::new(off, y));
     let _ = ui.show();
@@ -1182,16 +1493,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         cfg.save();
     }
     let show_now = first_run || std::env::args().any(|a| a == "--show");
+    load_dismissed();
 
     let ui = Sidebar::new()?;
 
     let tiles = Rc::new(VecModel::<TileData>::default());
     let edit_active = Rc::new(VecModel::<TileData>::default());
     let edit_avail = Rc::new(VecModel::<TileData>::default());
-    let notifs = Rc::new(VecModel::from(vec![
-        Notif { app: "Screenshot".into(), title: "Screenshot copied to clipboard".into(), time: "32m".into() },
-        Notif { app: "Game Mode".into(), title: "On - performance profile".into(), time: "1h".into() },
-    ]));
+    let notifs = Rc::new(VecModel::<Notif>::default());
     ui.set_tiles(ModelRc::from(tiles.clone()));
     ui.set_edit_active(ModelRc::from(edit_active.clone()));
     ui.set_edit_avail(ModelRc::from(edit_avail.clone()));
@@ -1261,8 +1570,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let app = app.clone();
-        ui.on_clear_notifications(move || app.borrow().notifs.set_vec(vec![]));
+        let weak = ui.as_weak();
+        ui.on_clear_notifications(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let m = ui.get_notifications();
+            let ids: Vec<i64> = (0..m.row_count())
+                .filter_map(|i| m.row_data(i))
+                .filter_map(|n| n.id.parse::<i64>().ok())
+                .collect();
+            dismiss_ids(&ids);
+            if let Some(vm) = m.as_any().downcast_ref::<VecModel<Notif>>() {
+                vm.set_vec(vec![]);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_notif_dismiss(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Ok(n) = id.parse::<i64>() {
+                dismiss_ids(&[n]);
+            }
+            let m = ui.get_notifications();
+            let rest: Vec<Notif> = (0..m.row_count())
+                .filter_map(|i| m.row_data(i))
+                .filter(|n| n.id != id)
+                .collect();
+            if let Some(vm) = m.as_any().downcast_ref::<VecModel<Notif>>() {
+                vm.set_vec(rest);
+            }
+        });
     }
     {
         let (weak, app) = (ui.as_weak(), app.clone());
@@ -1697,6 +2034,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // ---- tray icon
+    let tray = {
+        let a = app.borrow();
+        setup_tray(a.cfg.game, autostart_get())
+    };
+    let (_tray_keep, game_i, auto_i) = match tray {
+        Some((t, g, a)) => (Some(t), Some(g), Some(a)),
+        None => (None, None, None),
+    };
+    let tickn = Cell::new(0u32);
+
     // ---- hot corner + click-outside-to-close (one cheap timer)
     let tick = Timer::default();
     {
@@ -1716,6 +2064,60 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // read every tick so the "pressed since last call" bit never goes stale
             let mouse = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8001) != 0;
             let down = mouse(VK_LBUTTON.0 as i32) || mouse(VK_RBUTTON.0 as i32);
+
+            // commands from the tray icon / its menu
+            let cmds: Vec<u8> = TRAY_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+            if !cmds.is_empty() {
+                for c in cmds {
+                    match c {
+                        10 => {
+                            let vis = app.borrow().visible;
+                            if vis {
+                                close_panel(&ui, &app, &anim);
+                            } else {
+                                open_panel(&ui, &app, &anim);
+                            }
+                        }
+                        1 => open_panel(&ui, &app, &anim),
+                        2 => {
+                            if let Some(g) = &game_i {
+                                let mut a = app.borrow_mut();
+                                a.cfg.game = g.is_checked();
+                                a.cfg.save();
+                            }
+                        }
+                        3 => {
+                            if let Some(g) = &auto_i {
+                                autostart_set(g.is_checked());
+                            }
+                        }
+                        4 => {
+                            let _ = slint::quit_event_loop();
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            // light housekeeping: tray checkmarks + periodic notification refresh
+            let n = tickn.get().wrapping_add(1);
+            tickn.set(n);
+            if n % 12 == 0 {
+                if let (Some(g), Ok(a)) = (&game_i, app.try_borrow()) {
+                    if g.is_checked() != a.cfg.game {
+                        g.set_checked(a.cfg.game);
+                    }
+                }
+            }
+            if n % 125 == 0 {
+                let want = app
+                    .try_borrow()
+                    .map(|a| a.visible && a.cfg.show_notifs)
+                    .unwrap_or(false);
+                if want && ui.get_page() == 0 && !ui.get_expanded() {
+                    request_notifs(ui.as_weak());
+                }
+            }
             let act = {
                 let Ok(mut a) = app.try_borrow_mut() else { return };
                 if !a.visible {
@@ -1780,5 +2182,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     slint::run_event_loop_until_quit()?;
     drop(tick);
     drop(sys_timer);
+    drop(_tray_keep);
     Ok(())
 }

@@ -2,11 +2,11 @@
 
 Android-style quick-settings panel for Windows (Slint + Rust, software renderer).
 
-- Open: park the cursor in the bottom-right screen corner (delay is adjustable in Customize). Disabled in fullscreen games and while Game Mode is on.
-- Close: click outside, press Esc, or switch to another app. Red power button quits.
-- Dock: Calendar / System / Translate tabs under the notifications
-- Gear: Customize (banner, photo, name, sections, general settings, quick tiles + launchers)
-- Quick tiles: up to 8 active. Drag to reorder; "New launcher" for apps, folders, websites, Roblox
-- Data: %APPDATA%\Latteify (config.txt includes your Gemini key in plain text). Settings from the old "slint-sidebar" folder are copied on first launch.
+- Open: park the cursor in the bottom-right screen corner, or left-click the tray icon. Disabled in fullscreen games and while Game Mode is on.
+- Close: click outside, press Esc, or switch to another app. Red power button / tray menu Quit exits.
+- Up-arrow on the date line expands the dock (hides notifications) so the calendar / system / translator get the full height.
+- Notifications: read from Windows' own notification database (unofficial). Clearing hides them in Latteify only.
+- Tray: left-click toggles the panel; right-click menu has Open, Game Mode, Start with Windows, Quit.
+- Icons: Material Symbols Rounded (Apache 2.0). Font: Gabarito (SIL OFL).
+- Data: %APPDATA%\Latteify (config.txt includes your Gemini key in plain text).
 - Start visible: `latteify.exe --show`
-- Font: Gabarito (SIL OFL)
