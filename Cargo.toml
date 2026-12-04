@@ -1,7 +1,12 @@
 [package]
 name = "latteify"
-version = "0.5.0"
+version = "0.6.0"
+description = "Latteify quick-settings panel"
 edition = "2021"
+
+[[bin]]
+name = "Latteify"
+path = "src/main.rs"
 
 [dependencies]
 slint = { version = "1.8", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
@@ -33,6 +38,7 @@ features = [
 
 [build-dependencies]
 slint-build = "1.8"
+winresource = "0.1"
 
 [profile.release]
 opt-level = "s"

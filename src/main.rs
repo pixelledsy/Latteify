@@ -13,17 +13,21 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{BOOL, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn},
         Media::Audio::{
             eCapture, eMultimedia, eRender, EDataFlow, Endpoints::IAudioEndpointVolume,
-            IMMDeviceEnumerator, MMDeviceEnumerator,
+            IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMORY,
+            SND_NODEFAULT,
         },
         System::{
             Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
@@ -60,9 +64,21 @@ slint::include_modules!();
 /// Commands coming from the tray icon / menu (handled on the UI thread by the tick timer).
 static TRAY_CMDS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
+static CLICK_WAV: &[u8] = include_bytes!("../assets/click.wav");
+static VOLUME_WAV: &[u8] = include_bytes!("../assets/volume.wav");
+static NOTIFY_WAV: &[u8] = include_bytes!("../assets/notify.wav");
+static TRAY_RGBA: &[u8] = include_bytes!("../assets/tray32.rgba");
+
+/// bit0 = click sound, bit1 = volume sound, bit2 = notification sound
+static SND_ON: AtomicU8 = AtomicU8::new(0b111);
+/// A custom notification .wav chosen by the user (leaked once so PlaySound can read it from memory).
+static NOTIF_CUSTOM: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+
 thread_local! {
     /// Notification ids the user cleared (never shown again).
     static DISMISSED: RefCell<HashSet<i64>> = RefCell::new(HashSet::new());
+    /// Notification ids seen on the previous read (None until the first read), used to detect new arrivals.
+    static SEEN: RefCell<Option<HashSet<i64>>> = RefCell::new(None);
 }
 
 // ============================================================ constants
@@ -99,14 +115,14 @@ const LANGS: [(&str, &str); 25] = [
     ("Greek", "el"),
 ];
 
-const PRESETS: [(&str, i32, &str); 7] = [
-    ("Screenshot", 0, "ms-screenclip:"),
-    ("Task Manager", 0, "taskmgr.exe"),
-    ("Lock PC", 0, "cmd:rundll32.exe user32.dll,LockWorkStation"),
-    ("Settings", 0, "ms-settings:"),
-    ("Downloads", 1, "shell:Downloads"),
-    ("Calculator", 0, "calc.exe"),
-    ("Notepad", 0, "notepad.exe"),
+const PRESETS: [(&str, i32, &str, &str); 7] = [
+    ("Screenshot", 0, "ms-screenclip:", "photo_camera"),
+    ("Task Manager", 0, "taskmgr.exe", "monitoring"),
+    ("Lock PC", 0, "cmd:rundll32.exe user32.dll,LockWorkStation", "lock"),
+    ("Settings", 0, "ms-settings:", "settings"),
+    ("Downloads", 1, "shell:Downloads", "download"),
+    ("Calculator", 0, "calc.exe", "calculate"),
+    ("Notepad", 0, "notepad.exe", "edit_note"),
 ];
 
 const DAYS: [&str; 7] = [
@@ -125,6 +141,8 @@ struct Launcher {
     kind: i32, // 0 app, 1 folder, 2 website, 3 roblox
     name: String,
     target: String,
+    icon: String, // icon name, empty = default for the kind
+    sub: String,  // subtitle, empty = default for the kind
 }
 
 struct Config {
@@ -137,6 +155,14 @@ struct Config {
     dock_tab: i32,
     corner_ms: u32,
     anim: i32, // 0 off, 1 fast, 2 normal
+    popup: i32, // 0 fade, 1 island
+    theme: i32, // 0 latte, 1 matcha, 2 midnight, 3 qml file
+    qml_path: String,
+    bg_dim: f32,
+    snd_click: bool,
+    snd_volume: bool,
+    snd_notify: bool,
+    notif_sound: String,
     tr_engine: i32, // 0 gemini, 1 mymemory
     tr_key: String,
     tr_model: String,
@@ -176,6 +202,14 @@ impl Config {
             dock_tab: 0,
             corner_ms: 350,
             anim: 2,
+            popup: 0,
+            theme: 0,
+            qml_path: String::new(),
+            bg_dim: 0.55,
+            snd_click: true,
+            snd_volume: true,
+            snd_notify: true,
+            notif_sound: String::new(),
             tr_engine: 0,
             tr_key: String::new(),
             tr_model: "gemini-4-hydrogen".into(),
@@ -203,18 +237,28 @@ impl Config {
                 }
                 "launch" => {
                     let p: Vec<&str> = v.split('\t').collect();
-                    if p.len() == 4 {
+                    if p.len() >= 4 {
                         c.launchers.push(Launcher {
                             id: p[0].into(),
                             kind: p[1].parse().unwrap_or(0),
                             name: p[2].into(),
                             target: p[3].into(),
+                            icon: p.get(4).unwrap_or(&"").to_string(),
+                            sub: p.get(5).unwrap_or(&"").to_string(),
                         });
                     }
                 }
                 "dock" => c.dock_tab = v.parse::<i32>().unwrap_or(0).clamp(0, 2),
                 "corner_ms" => c.corner_ms = v.parse::<u32>().unwrap_or(350).clamp(150, 1000),
                 "anim" => c.anim = v.parse::<i32>().unwrap_or(2).clamp(0, 2),
+                "popup" => c.popup = v.parse::<i32>().unwrap_or(0).clamp(0, 1),
+                "theme" => c.theme = v.parse::<i32>().unwrap_or(0).clamp(0, 3),
+                "qml_path" => c.qml_path = v.to_string(),
+                "bg_dim" => c.bg_dim = v.parse::<f32>().unwrap_or(0.55).clamp(0.0, 0.95),
+                "snd_click" => c.snd_click = v == "1",
+                "snd_volume" => c.snd_volume = v == "1",
+                "snd_notify" => c.snd_notify = v == "1",
+                "notif_sound" => c.notif_sound = v.to_string(),
                 "tr_engine" => c.tr_engine = v.parse().unwrap_or(0),
                 "tr_key" => c.tr_key = v.to_string(),
                 "tr_model" => {
@@ -239,9 +283,25 @@ impl Config {
         s.push_str(&format!("notifs={}\n", self.show_notifs as u8));
         s.push_str(&format!("layout={}\n", self.layout.join(",")));
         for l in &self.launchers {
-            s.push_str(&format!("launch={}\t{}\t{}\t{}\n", l.id, l.kind, clean(&l.name), clean(&l.target)));
+            s.push_str(&format!(
+                "launch={}\t{}\t{}\t{}\t{}\t{}\n",
+                l.id,
+                l.kind,
+                clean(&l.name),
+                clean(&l.target),
+                clean(&l.icon),
+                clean(&l.sub)
+            ));
         }
         s.push_str(&format!("dock={}\ncorner_ms={}\nanim={}\n", self.dock_tab, self.corner_ms, self.anim));
+        s.push_str(&format!("popup={}\ntheme={}\nqml_path={}\nbg_dim={}\n", self.popup, self.theme, clean(&self.qml_path), self.bg_dim));
+        s.push_str(&format!(
+            "snd_click={}\nsnd_volume={}\nsnd_notify={}\nnotif_sound={}\n",
+            self.snd_click as u8,
+            self.snd_volume as u8,
+            self.snd_notify as u8,
+            clean(&self.notif_sound)
+        ));
         s.push_str(&format!("tr_engine={}\n", self.tr_engine));
         s.push_str(&format!("tr_key={}\n", clean(&self.tr_key)));
         s.push_str(&format!("tr_model={}\n", clean(&self.tr_model)));
@@ -403,6 +463,22 @@ fn kind_glyph(k: i32) -> &'static str {
         1 => "folder",
         2 => "language",
         _ => "sports_esports",
+    }
+}
+
+fn launcher_icon(l: &Launcher) -> String {
+    if l.icon.is_empty() {
+        kind_glyph(l.kind).to_string()
+    } else {
+        l.icon.clone()
+    }
+}
+
+fn launcher_sub(l: &Launcher) -> String {
+    if l.sub.trim().is_empty() {
+        kind_label(l.kind).to_string()
+    } else {
+        l.sub.clone()
     }
 }
 
@@ -740,11 +816,8 @@ impl Perf {
                 h.pop_front();
             }
         }
-        let bars = |i: usize| -> ModelRc<f32> {
-            let mut v: Vec<f32> = vec![0.0; 40 - self.hist[i].len()];
-            v.extend(self.hist[i].iter().copied());
-            ModelRc::new(VecModel::from(v))
-        };
+        let cols = [[127u8, 180, 255], [199, 155, 255], [143, 214, 148], [255, 176, 103], [106, 209, 209]];
+        let wave = |i: usize| -> Image { wave_image(&self.hist[i], cols[i]) };
         let pct = |v: Option<f64>| match v {
             Some(x) => format!("{:.0}%", x),
             None => "n/a".to_string(),
@@ -757,12 +830,12 @@ impl Perf {
         } else {
             format!("{:.0} Kbps", bits / 1000.0)
         };
-        let mk = |name: &str, sub: String, value: String, c: Color, b: ModelRc<f32>| Metric {
+        let mk = |name: &str, sub: String, value: String, c: Color, b: Image| Metric {
             name: name.into(),
             sub: sub.into(),
             value: value.into(),
             color: c,
-            bars: b,
+            wave: b,
         };
         vec![
             mk(
@@ -770,20 +843,350 @@ impl Perf {
                 if self.mhz > 0 { format!("Base {:.2} GHz", self.mhz as f64 / 1000.0) } else { "Processor".into() },
                 pct(cpu),
                 Color::from_rgb_u8(127, 180, 255),
-                bars(0),
+                wave(0),
             ),
             mk(
                 "Memory",
                 format!("{:.1} / {:.1} GB", used, total),
                 format!("{:.0}%", mem_pct),
                 Color::from_rgb_u8(199, 155, 255),
-                bars(1),
+                wave(1),
             ),
-            mk("Disk", "Active time".into(), pct(disk), Color::from_rgb_u8(143, 214, 148), bars(2)),
-            mk("Network", "Send + receive".into(), net_txt, Color::from_rgb_u8(255, 176, 103), bars(3)),
-            mk("GPU", "3D engine".into(), pct(gpu), Color::from_rgb_u8(106, 209, 209), bars(4)),
+            mk("Disk", "Active time".into(), pct(disk), Color::from_rgb_u8(143, 214, 148), wave(2)),
+            mk("Network", "Send + receive".into(), net_txt, Color::from_rgb_u8(255, 176, 103), wave(3)),
+            mk("GPU", "3D engine".into(), pct(gpu), Color::from_rgb_u8(106, 209, 209), wave(4)),
         ]
     }
+}
+
+// ============================================================ colour themes
+
+#[derive(Clone, Copy)]
+struct Rgba(u8, u8, u8, u8);
+
+const WHITE: Rgba = Rgba(255, 255, 255, 255);
+const BLACK: Rgba = Rgba(0, 0, 0, 255);
+
+impl Rgba {
+    fn hex(h: u32) -> Rgba {
+        Rgba((h >> 16) as u8, (h >> 8) as u8, h as u8, 255)
+    }
+    fn a(self, a: f32) -> Rgba {
+        Rgba(self.0, self.1, self.2, (a.clamp(0.0, 1.0) * 255.0) as u8)
+    }
+    fn mix(self, o: Rgba, t: f32) -> Rgba {
+        let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+        Rgba(m(self.0, o.0), m(self.1, o.1), m(self.2, o.2), 255)
+    }
+    fn col(self) -> Color {
+        Color::from_argb_u8(self.3, self.0, self.1, self.2)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    bg_top: Rgba,
+    bg_bottom: Rgba,
+    surface: Rgba,
+    container: Rgba,
+    container_dim: Rgba,
+    container_hi: Rgba,
+    stroke: Rgba,
+    primary: Rgba,
+    primary_hi: Rgba,
+    primary_lo: Rgba,
+    on_primary: Rgba,
+    primary_soft: Rgba,
+    text: Rgba,
+    muted: Rgba,
+    danger: Rgba,
+}
+
+fn premade(i: i32) -> Palette {
+    let h = Rgba::hex;
+    let stroke = Rgba(255, 255, 255, 16);
+    match i {
+        1 => Palette {
+            bg_top: h(0x1f2a21),
+            bg_bottom: h(0x121a14),
+            surface: h(0x18221b),
+            container: h(0x26332b),
+            container_dim: h(0x1d281f),
+            container_hi: h(0x32423a),
+            stroke,
+            primary: h(0xa9d38a),
+            primary_hi: h(0xc4e6a9),
+            primary_lo: h(0x8dbd6c),
+            on_primary: h(0x1c3a0e),
+            primary_soft: h(0xd8efc5),
+            text: h(0xe4ece0),
+            muted: h(0x9bab99),
+            danger: h(0xa8322b),
+        },
+        2 => Palette {
+            bg_top: h(0x1c2233),
+            bg_bottom: h(0x10141f),
+            surface: h(0x161b29),
+            container: h(0x242b40),
+            container_dim: h(0x1b2133),
+            container_hi: h(0x313955),
+            stroke,
+            primary: h(0xaac7ff),
+            primary_hi: h(0xc6d9ff),
+            primary_lo: h(0x8fb2f5),
+            on_primary: h(0x0a305f),
+            primary_soft: h(0xd6e3ff),
+            text: h(0xe3e6f0),
+            muted: h(0x98a1b9),
+            danger: h(0xa8322b),
+        },
+        _ => Palette {
+            bg_top: h(0x2a201d),
+            bg_bottom: h(0x171110),
+            surface: h(0x211a17),
+            container: h(0x2e2522),
+            container_dim: h(0x251d1a),
+            container_hi: h(0x3c312d),
+            stroke,
+            primary: h(0xffb5a0),
+            primary_hi: h(0xffc6b2),
+            primary_lo: h(0xff9f86),
+            on_primary: h(0x561f0f),
+            primary_soft: h(0xffdbd0),
+            text: h(0xf4e4de),
+            muted: h(0xa8948d),
+            danger: h(0xb3261e),
+        },
+    }
+}
+
+fn quoted(s: &str) -> Option<String> {
+    let a = s.find('"')?;
+    let b = s[a + 1..].find('"')?;
+    Some(s[a + 1..a + 1 + b].to_string())
+}
+
+fn parse_hex(h: &str) -> Option<Rgba> {
+    let h = h.trim().trim_start_matches('#');
+    let n = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        6 => Some(Rgba::hex(n)),
+        8 => Some(Rgba((n >> 16) as u8, (n >> 8) as u8, n as u8, (n >> 24) as u8)), // #AARRGGBB
+        _ => None,
+    }
+}
+
+fn parse_qml_color(v: &str) -> Option<Rgba> {
+    let v = v.trim().trim_end_matches(',').trim();
+    if let Some(rest) = v.strip_prefix("Qt.alpha(") {
+        let base = parse_hex(&quoted(rest)?)?;
+        let after = &rest[rest.find(',')? + 1..];
+        let num = after.trim().trim_end_matches(')').trim();
+        let alpha: f32 = num.parse().ok()?;
+        return Some(base.a(alpha));
+    }
+    parse_hex(&quoted(v)?)
+}
+
+/// Reads the `colors { ... }` block of a YASB / matugen theme file.
+fn palette_from_qml(text: &str) -> Option<Palette> {
+    let start = text.find("colors")?;
+    let open = start + text[start..].find('{')?;
+    let mut depth = 0i32;
+    let mut end = text.len();
+    for (i, ch) in text[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut m = std::collections::HashMap::new();
+    for line in text[open + 1..end].lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        if let Some(c) = parse_qml_color(v) {
+            m.insert(k.trim().to_string(), c);
+        }
+    }
+    let g = |k: &str| m.get(k).copied();
+    let accent = g("accent")?;
+    let bg = g("background")?;
+    let txt = g("text")?;
+    let bg2 = g("backgroundSecondary").unwrap_or_else(|| bg.mix(WHITE, 0.05));
+    let card = g("card").unwrap_or_else(|| bg2.mix(WHITE, 0.04));
+    let ctrl = g("control").unwrap_or_else(|| card.mix(WHITE, 0.07));
+    let border = g("border").or(g("cardBorder")).unwrap_or(WHITE);
+    let on_acc = g("textOnAccent").unwrap_or(Rgba(24, 20, 20, 255));
+    let sec = g("textSecondary").unwrap_or_else(|| txt.mix(bg, 0.35));
+    let crit = g("critical").unwrap_or(Rgba(255, 180, 171, 255));
+    Some(Palette {
+        bg_top: bg2,
+        bg_bottom: bg,
+        surface: bg.mix(bg2, 0.5),
+        container: card,
+        container_dim: bg.mix(card, 0.5),
+        container_hi: ctrl,
+        stroke: border.a(0.35),
+        primary: accent,
+        primary_hi: accent.mix(WHITE, 0.22),
+        primary_lo: accent.mix(BLACK, 0.08),
+        on_primary: on_acc,
+        primary_soft: accent.mix(WHITE, 0.6),
+        text: txt,
+        muted: sec,
+        danger: crit.mix(BLACK, 0.55),
+    })
+}
+
+fn load_palette(cfg: &Config) -> Palette {
+    if cfg.theme == 3 && !cfg.qml_path.is_empty() {
+        if let Ok(t) = fs::read_to_string(&cfg.qml_path) {
+            if let Some(p) = palette_from_qml(&t) {
+                return p;
+            }
+        }
+    }
+    premade(if cfg.theme == 3 { 0 } else { cfg.theme.clamp(0, 2) })
+}
+
+fn apply_palette(ui: &Sidebar, p: &Palette, glass: bool) {
+    let t = ui.global::<Theme>();
+    // with a background image the cards turn slightly translucent
+    let (c, cd, ch, sf) = if glass {
+        (p.container.a(0.78), p.container_dim.a(0.66), p.container_hi.a(0.88), p.surface.a(0.94))
+    } else {
+        (p.container, p.container_dim, p.container_hi, p.surface)
+    };
+    t.set_bg_top(p.bg_top.col());
+    t.set_bg_bottom(p.bg_bottom.col());
+    t.set_surface(sf.col());
+    t.set_container(c.col());
+    t.set_container_dim(cd.col());
+    t.set_container_hi(ch.col());
+    t.set_stroke(p.stroke.col());
+    t.set_primary(p.primary.col());
+    t.set_primary_hi(p.primary_hi.col());
+    t.set_primary_lo(p.primary_lo.col());
+    t.set_on_primary(p.on_primary.col());
+    t.set_primary_soft(p.primary_soft.col());
+    t.set_text(p.text.col());
+    t.set_muted(p.muted.col());
+    t.set_danger(p.danger.col());
+}
+
+// ============================================================ sounds
+
+fn play_mem(bytes: &'static [u8]) {
+    unsafe {
+        let _ = PlaySoundW(
+            PCWSTR(bytes.as_ptr() as *const u16),
+            HMODULE::default(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+fn play_click() {
+    if SND_ON.load(Ordering::Relaxed) & 1 != 0 {
+        play_mem(CLICK_WAV);
+    }
+}
+
+fn play_volume() {
+    if SND_ON.load(Ordering::Relaxed) & 2 != 0 {
+        play_mem(VOLUME_WAV);
+    }
+}
+
+fn play_notify() {
+    if SND_ON.load(Ordering::Relaxed) & 4 == 0 {
+        return;
+    }
+    let custom = NOTIF_CUSTOM.lock().ok().and_then(|g| *g);
+    play_mem(custom.unwrap_or(NOTIFY_WAV));
+}
+
+fn apply_sound_flags(c: &Config) {
+    let v = (c.snd_click as u8) | ((c.snd_volume as u8) << 1) | ((c.snd_notify as u8) << 2);
+    SND_ON.store(v, Ordering::Relaxed);
+}
+
+/// Loads a user-chosen notification sound (.wav only, max 4 MB). Empty path = built-in chime.
+fn set_notif_sound(path: &str) -> Result<(), String> {
+    let mut slot = NOTIF_CUSTOM.lock().map_err(|_| "sound lock".to_string())?;
+    if path.is_empty() {
+        *slot = None;
+        return Ok(());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Can't read that file ({e})"))?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("That sound is too large (max 4 MB).".into());
+    }
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("Only .wav files work for notification sounds.".into());
+    }
+    let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    *slot = Some(leaked);
+    Ok(())
+}
+
+// ============================================================ background image
+
+fn process_background(src: &Path) -> Result<(), String> {
+    let img = image::open(src).map_err(|e| e.to_string())?;
+    // Stored small on purpose: it saves memory and the upscale acts as a soft blur.
+    let out = img.resize_to_fill(190, 500, FilterType::Triangle).to_rgba8();
+    out.save(data_dir().join("background.png")).map_err(|e| e.to_string())
+}
+
+// ============================================================ system graph (wave)
+
+fn wave_image(hist: &VecDeque<f32>, c: [u8; 3]) -> Image {
+    const W: usize = 240;
+    const H: usize = 92;
+    let mut pts = vec![0.0f32; 40usize.saturating_sub(hist.len())];
+    pts.extend(hist.iter().copied());
+    while pts.len() < 40 {
+        pts.push(0.0);
+    }
+    let yat = |x: f32| -> f32 {
+        let t = x / (W as f32 - 1.0) * 39.0;
+        let i = (t.floor() as usize).min(38);
+        let f = t - i as f32;
+        let sm = (1.0 - (f * std::f32::consts::PI).cos()) * 0.5;
+        pts[i] + (pts[i + 1] - pts[i]) * sm
+    };
+    let mut buf = vec![0u8; W * H * 4];
+    for x in 0..W {
+        let v = yat(x as f32).clamp(0.0, 1.0);
+        let top = (H as f32 - 8.0) - v * (H as f32 - 20.0);
+        for y in 0..H {
+            let fy = y as f32 + 0.5;
+            let dist = fy - top;
+            let mut a = 0.0f32;
+            if dist >= 0.0 {
+                let k = (dist / (H as f32 - top)).clamp(0.0, 1.0);
+                a = 0.42 * (1.0 - k) + 0.03;
+            }
+            let line = (1.7 - dist.abs()).clamp(0.0, 1.0);
+            let alpha = a.max(line);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let i = (y * W + x) * 4;
+            buf[i] = c[0];
+            buf[i + 1] = c[1];
+            buf[i + 2] = c[2];
+            buf[i + 3] = (alpha * 255.0) as u8;
+        }
+    }
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&buf, W as u32, H as u32))
 }
 
 // ============================================================ images
@@ -873,7 +1276,7 @@ fn plain_tile(id: &str, cfg: &Config) -> Option<TileData> {
         "game" => ("sports_esports".into(), "Game Mode".into(), "Quick tile".into()),
         _ => {
             let l = cfg.launchers.iter().find(|l| l.id == id)?;
-            (kind_glyph(l.kind).into(), l.name.clone(), kind_label(l.kind).into())
+            (launcher_icon(l), l.name.clone(), launcher_sub(l))
         }
     };
     Some(TileData {
@@ -883,6 +1286,7 @@ fn plain_tile(id: &str, cfg: &Config) -> Option<TileData> {
         subtitle: sub.into(),
         active: false,
         dim: false,
+        custom: id.starts_with('L'),
     })
 }
 
@@ -903,6 +1307,7 @@ fn build_tiles(cfg: &Config) -> Vec<TileData> {
         subtitle: sub.into(),
         active,
         dim,
+        custom: false,
     };
     cfg.layout
         .iter()
@@ -917,7 +1322,11 @@ fn build_tiles(cfg: &Config) -> Vec<TileData> {
                 .launchers
                 .iter()
                 .find(|l| l.id == other)
-                .map(|l| mk(&l.id, kind_glyph(l.kind), &l.name, kind_label(l.kind), false, false)),
+                .map(|l| {
+                    let mut t = mk(&l.id, &launcher_icon(l), &l.name, &launcher_sub(l), false, false);
+                    t.custom = true;
+                    t
+                }),
         })
         .collect()
 }
@@ -1114,6 +1523,16 @@ fn load_dismissed() {
     }
 }
 
+/// Last-modified time of Windows' notification database (cheap way to notice new notifications).
+fn wpn_mtime() -> Option<SystemTime> {
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let base = PathBuf::from(local).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
+    let a = fs::metadata(&base).and_then(|m| m.modified()).ok();
+    let wal = PathBuf::from(format!("{}-wal", base.display()));
+    let b = fs::metadata(&wal).and_then(|m| m.modified()).ok();
+    a.max(b)
+}
+
 /// Reads notifications on a background thread, then fills the list on the UI thread.
 fn request_notifs(weak: slint::Weak<Sidebar>) {
     let dismissed: HashSet<i64> = DISMISSED.with(|d| d.borrow().clone());
@@ -1136,6 +1555,20 @@ fn request_notifs(weak: slint::Weak<Sidebar>) {
                         })
                         .collect();
                     ui.set_notif_note("".into());
+                    let ids: HashSet<i64> = items.iter().filter_map(|n| n.id.parse::<i64>().ok()).collect();
+                    let mut ring = false;
+                    SEEN.with(|s| {
+                        let mut s = s.borrow_mut();
+                        if let Some(prev) = s.as_ref() {
+                            if ids.iter().any(|i| !prev.contains(i)) {
+                                ring = true;
+                            }
+                        }
+                        *s = Some(ids);
+                    });
+                    if ring {
+                        play_notify();
+                    }
                     let m = ui.get_notifications();
                     if let Some(vm) = m.as_any().downcast_ref::<VecModel<Notif>>() {
                         vm.set_vec(items);
@@ -1150,33 +1583,7 @@ fn request_notifs(weak: slint::Weak<Sidebar>) {
 // ============================================================ tray icon
 
 fn tray_icon_image() -> Option<TrayImage> {
-    let n = 32usize;
-    let mut px = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let (dx, dy) = (fx - 16.0, fy - 16.0);
-            let a = (16.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
-            }
-            let t = (fx + fy) / 64.0;
-            let mut c = [(255.0 - 15.0 * t) as u8, (198.0 - 40.0 * t) as u8, (178.0 - 44.0 * t) as u8];
-            let in_body = fx > 10.0 && fx < 21.0 && fy > 12.5 && fy < 23.0;
-            let hd = ((fx - 22.0).powi(2) + (fy - 17.5).powi(2)).sqrt();
-            let in_handle = hd > 2.2 && hd < 4.2 && fx > 21.0;
-            let in_saucer = fy > 23.5 && fy < 25.5 && fx > 8.0 && fx < 24.0;
-            if in_body || in_handle || in_saucer {
-                c = [86, 31, 15];
-            }
-            let i = (y * n + x) * 4;
-            px[i] = c[0];
-            px[i + 1] = c[1];
-            px[i + 2] = c[2];
-            px[i + 3] = (a * 255.0) as u8;
-        }
-    }
-    TrayImage::from_rgba(px, n as u32, n as u32).ok()
+    TrayImage::from_rgba(TRAY_RGBA.to_vec(), 32, 32).ok()
 }
 
 fn setup_tray(game: bool, auto: bool) -> Option<(tray_icon::TrayIcon, CheckMenuItem, CheckMenuItem)> {
@@ -1245,6 +1652,8 @@ struct App {
     edit_avail: Rc<VecModel<TileData>>,
     notifs: Rc<VecModel<Notif>>,
     cal: (i32, u32),
+    palette: Palette,
+    island: bool,
 }
 type Shared = Rc<RefCell<App>>;
 
@@ -1258,7 +1667,7 @@ struct Anim {
     t0: Cell<Instant>,
 }
 
-fn compute_geo() -> (i32, i32, i32, i32, i32, f32) {
+fn compute_geo(island: bool) -> (i32, i32, i32, i32, i32, f32) {
     let dpi = (unsafe { GetDpiForSystem() } as f32 / 96.0).max(1.0);
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let mut r = RECT::default();
@@ -1276,7 +1685,8 @@ fn compute_geo() -> (i32, i32, i32, i32, i32, f32) {
     let margin = (12.0 * dpi) as i32;
     let w = (380.0 * dpi) as i32;
     let h = (r.bottom - r.top - margin * 2).max(300);
-    (r.right - w - margin, r.top + margin, w, h, sw, dpi)
+    let margin_r = if island { 0 } else { margin };
+    (r.right - w - margin_r, r.top + margin, w, h, sw, dpi)
 }
 
 fn sync_editor(a: &App) {
@@ -1319,9 +1729,35 @@ fn refresh(ui: &Sidebar, a: &App) {
     ui.set_corner_label(corner_label(a.cfg.corner_ms).into());
     ui.set_anim_mode(a.cfg.anim);
     ui.global::<Motion>().set_speed(a.cfg.anim_scale());
+    ui.set_theme_index(a.cfg.theme);
+    ui.set_qml_name(qml_name(&a.cfg).into());
+    ui.set_popup_style(a.cfg.popup);
+    ui.set_snd_click(a.cfg.snd_click);
+    ui.set_snd_volume(a.cfg.snd_volume);
+    ui.set_snd_notify(a.cfg.snd_notify);
+    ui.set_bg_dim(a.cfg.bg_dim);
+    ui.set_notif_sound_name(
+        Path::new(&a.cfg.notif_sound)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+            .into(),
+    );
+    apply_palette(ui, &a.palette, ui.get_has_bg());
     sync_tiles(&a.tiles, build_tiles(&a.cfg));
     sync_editor(a);
     apply_tr(ui, &a.cfg);
+}
+
+fn qml_name(c: &Config) -> String {
+    if c.theme == 3 {
+        Path::new(&c.qml_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    }
 }
 
 // ---- window frame handling -------------------------------------------------
@@ -1345,6 +1781,16 @@ unsafe extern "system" fn frame_proc(
     }
     if msg == WM_NCACTIVATE {
         return DefSubclassProc(hwnd, msg, wp, LPARAM(-1));
+    }
+    // Stray Alt / menu keystrokes must never trigger the system "ding".
+    if msg == WM_SYSCHAR {
+        return LRESULT(0);
+    }
+    if msg == WM_MENUCHAR {
+        return LRESULT(1 << 16);
+    }
+    if msg == WM_SYSCOMMAND && (wp.0 & 0xFFF0) == 0xF100 {
+        return LRESULT(0);
     }
     if msg == WM_STYLECHANGING && wp.0 as i32 == GWL_STYLE.0 {
         let ss = &mut *(lp.0 as *mut STYLESTRUCT);
@@ -1379,7 +1825,7 @@ fn strip_frame(hwnd: HWND) {
     }
 }
 
-fn style_window(w: i32, h: i32, dpi: f32) {
+fn style_window(w: i32, h: i32, dpi: f32, island: bool) {
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("latteify-panel")) {
             strip_frame(hwnd);
@@ -1392,7 +1838,12 @@ fn style_window(w: i32, h: i32, dpi: f32) {
             frame_changed(hwnd);
             // rounded window corners (works on Windows 10)
             let d = (44.0 * dpi) as i32;
-            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
+            // island: the right side is pushed past the screen edge so those corners are square
+            let rgn = if island {
+                CreateRoundRectRgn(0, 0, w + d, h + 1, d, d)
+            } else {
+                CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d)
+            };
             SetWindowRgn(hwnd, rgn, true);
         }
     }
@@ -1423,8 +1874,58 @@ fn run_anim(ui: &Sidebar, anim: &Rc<Anim>, from: i32, to: i32, y: i32, ms: f32, 
     });
 }
 
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_out_back(t: f32) -> f32 {
+    let c1 = 1.70158f32;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+fn set_region(l: i32, t: i32, r: i32, b: i32, d: i32) {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("latteify-panel")) {
+            let rgn = CreateRoundRectRgn(l, t, r, b, d, d);
+            SetWindowRgn(hwnd, rgn, true);
+        }
+    }
+}
+
+/// "Island" popup: the window stays put and its visible shape grows out of the screen corner
+/// (width first, height a beat later, slight spring), like a dynamic island attached to the edge.
+fn run_island(ui: &Sidebar, anim: &Rc<Anim>, w: i32, h: i32, dpi: f32, ms: f32, opening: bool) {
+    anim.dur_ms.set(ms.max(1.0));
+    anim.hide.set(!opening);
+    anim.t0.set(Instant::now());
+    let a = anim.clone();
+    let weak = ui.as_weak();
+    let d = (44.0 * dpi) as i32;
+    let pill = 56.0 * dpi;
+    anim.timer.start(TimerMode::Repeated, Duration::from_millis(15), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let t = (a.t0.get().elapsed().as_secs_f32() * 1000.0 / a.dur_ms.get()).min(1.0);
+        let p = if a.hide.get() { 1.0 - t } else { t };
+        let ew = ease_out_back((p * 1.2).min(1.0));
+        let eh = ease_out_cubic(((p - 0.1) / 0.9).clamp(0.0, 1.0));
+        let cw = pill + (w as f32 - pill) * ew;
+        let ch = pill + (h as f32 - pill) * eh;
+        set_region((w as f32 - cw) as i32, (h as f32 - ch) as i32, w + d, h + 1, d);
+        if t >= 1.0 {
+            a.timer.stop();
+            if a.hide.get() {
+                let _ = ui.hide();
+                trim_memory();
+            } else {
+                set_region(0, 0, w + d, h + 1, d);
+            }
+        }
+    });
+}
+
 fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
-    let (geo, scale) = {
+    let (geo, scale, island) = {
         let mut a = app.borrow_mut();
         if a.visible {
             return;
@@ -1433,7 +1934,9 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         a.dwell = 0;
         a.fg_seen = false;
         a.lost = 0;
-        a.geo = compute_geo();
+        let island = a.cfg.popup == 1;
+        a.island = island;
+        a.geo = compute_geo(island);
         let (y, m, _) = today();
         a.cal = (y, m);
         ui.set_page(0);
@@ -1443,27 +1946,35 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         ui.set_lf_open(false);
         refresh(ui, &a);
         set_cal(ui, a.cal);
-        (a.geo, a.cfg.anim_scale())
+        (a.geo, a.cfg.anim_scale(), island)
     };
     let (x, y, w, h, off, dpi) = geo;
     if app.borrow().cfg.show_notifs {
         request_notifs(ui.as_weak());
     }
     ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
-    ui.window().set_position(PhysicalPosition::new(off, y));
+    ui.window().set_position(PhysicalPosition::new(if island { x } else { off }, y));
     let _ = ui.show();
-    style_window(w, h, dpi);
+    style_window(w, h, dpi, island);
+    let delay = if island { 160 } else { 40 };
     let weak = ui.as_weak();
-    Timer::single_shot(Duration::from_millis(40), move || {
+    Timer::single_shot(Duration::from_millis(delay), move || {
         if let Some(u) = weak.upgrade() {
             u.global::<Motion>().set_shown(true);
         }
     });
-    run_anim(ui, anim, off, x, y, 280.0 * scale, false);
+    if island {
+        let d = (44.0 * dpi) as i32;
+        let pill = (56.0 * dpi) as i32;
+        set_region(w - pill, h - pill, w + d, h + 1, d); // start as a pill in the corner
+        run_island(ui, anim, w, h, dpi, 460.0 * scale, true);
+    } else {
+        run_anim(ui, anim, off, x, y, 280.0 * scale, false);
+    }
 }
 
 fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
-    let (y, off, scale) = {
+    let (y, off, scale, island, w, h, dpi) = {
         let mut a = app.borrow_mut();
         if !a.visible {
             return;
@@ -1471,11 +1982,15 @@ fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         a.visible = false;
         a.armed = false;
         a.dwell = 0;
-        (a.geo.1, a.geo.4, a.cfg.anim_scale())
+        (a.geo.1, a.geo.4, a.cfg.anim_scale(), a.island, a.geo.2, a.geo.3, a.geo.5)
     };
     ui.global::<Motion>().set_shown(false);
-    let from = ui.window().position().x;
-    run_anim(ui, anim, from, off, y, 200.0 * scale, true);
+    if island {
+        run_island(ui, anim, w, h, dpi, 260.0 * scale, false);
+    } else {
+        let from = ui.window().position().x;
+        run_anim(ui, anim, from, off, y, 200.0 * scale, true);
+    }
 }
 
 // ============================================================ main
@@ -1522,6 +2037,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     ui.global::<Motion>().set_speed(cfg.anim_scale());
 
+    let palette = load_palette(&cfg);
+    apply_sound_flags(&cfg);
+    let _ = set_notif_sound(&cfg.notif_sound);
+    if let Some(i) = load_img("background.png") {
+        ui.set_bg_image(i);
+        ui.set_has_bg(true);
+    }
+    ui.set_bg_dim(cfg.bg_dim);
+    apply_palette(&ui, &palette, ui.get_has_bg());
+    let island0 = cfg.popup == 1;
+    ui.global::<Sfx>().on_click(|| play_click());
+    ui.global::<Sfx>().on_volume(|| play_volume());
+
     let (ty, tm, _) = today();
     let app: Shared = Rc::new(RefCell::new(App {
         cfg,
@@ -1530,12 +2058,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         dwell: 0,
         fg_seen: false,
         lost: 0,
-        geo: compute_geo(),
+        geo: compute_geo(island0),
         tiles,
         edit_active,
         edit_avail,
         notifs,
         cal: (ty, tm),
+        palette,
+        island: false,
     }));
     let anim = Rc::new(Anim {
         timer: Timer::default(),
@@ -1676,6 +2206,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut a = app.borrow_mut();
             a.cfg = Config::defaults();
             a.cfg.save();
+            a.palette = premade(0);
+            apply_sound_flags(&a.cfg);
+            let _ = set_notif_sound("");
+            let _ = fs::remove_file(data_dir().join("background.png"));
+            ui.set_has_bg(false);
             ui.set_has_banner(false);
             ui.set_has_pfp(false);
             refresh(&ui, &a);
@@ -1759,13 +2294,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_lf_name(l.name.clone().into());
                 ui.set_lf_kind(l.kind);
                 ui.set_lf_target(l.target.clone().into());
+                ui.set_lf_icon(l.icon.clone().into());
+                ui.set_lf_sub(l.sub.clone().into());
                 ui.set_lf_open(true);
             }
         });
     }
     {
         let (weak, app) = (ui.as_weak(), app.clone());
-        ui.on_launcher_save(move |id, name, kind, target| {
+        ui.on_launcher_save(move |id, name, kind, target, icon, sub| {
             let Some(ui) = weak.upgrade() else { return };
             let (name, target) = (name.trim().to_string(), target.trim().to_string());
             if name.is_empty() || target.is_empty() {
@@ -1782,12 +2319,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .max()
                     .unwrap_or(0)
                     + 1;
-                a.cfg.launchers.push(Launcher { id: format!("L{next}"), kind, name: name.clone(), target });
+                a.cfg.launchers.push(Launcher {
+                    id: format!("L{next}"),
+                    kind,
+                    name: name.clone(),
+                    target,
+                    icon: icon.to_string(),
+                    sub: sub.trim().to_string(),
+                });
                 ui.set_status(format!("Added {name}. Drag it into Active tiles to show it.").into());
             } else if let Some(l) = a.cfg.launchers.iter_mut().find(|l| l.id == id.as_str()) {
                 l.kind = kind;
                 l.name = name.clone();
                 l.target = target;
+                l.icon = icon.to_string();
+                l.sub = sub.trim().to_string();
                 ui.set_status(format!("Saved {name}.").into());
             }
             a.cfg.save();
@@ -1819,6 +2365,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 kind: p.1,
                 name: p.0.to_string(),
                 target: p.2.to_string(),
+                icon: p.3.to_string(),
+                sub: String::new(),
             });
             a.cfg.save();
             sync_editor(&a);
@@ -2034,6 +2582,152 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // ---- appearance (themes, background) and sounds
+    {
+        let app = app.clone();
+        ui.on_popup_changed(move |m| {
+            let mut a = app.borrow_mut();
+            a.cfg.popup = m.clamp(0, 1);
+            a.cfg.save();
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_theme_pick(move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            let want = i.clamp(0, 3);
+            if want == 3 {
+                let ok = fs::read_to_string(&a.cfg.qml_path).ok().and_then(|t| palette_from_qml(&t)).is_some();
+                if !ok {
+                    ui.set_status("Load a .qml theme file first (button below).".into());
+                    return;
+                }
+            }
+            a.cfg.theme = want;
+            a.cfg.save();
+            a.palette = load_palette(&a.cfg);
+            ui.set_theme_index(want);
+            apply_palette(&ui, &a.palette, ui.get_has_bg());
+        });
+    }
+    {
+        let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
+        ui.on_theme_qml(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let picked = dialog_guard(&ui, &busy, || {
+                rfd::FileDialog::new().add_filter("QML theme", &["qml"]).pick_file()
+            });
+            let Some(path) = picked else { return };
+            match fs::read_to_string(&path).ok().and_then(|t| palette_from_qml(&t)) {
+                Some(p) => {
+                    let mut a = app.borrow_mut();
+                    a.cfg.theme = 3;
+                    a.cfg.qml_path = path.to_string_lossy().to_string();
+                    a.cfg.save();
+                    a.palette = p;
+                    ui.set_theme_index(3);
+                    ui.set_qml_name(qml_name(&a.cfg).into());
+                    apply_palette(&ui, &a.palette, ui.get_has_bg());
+                    ui.set_status("Theme loaded from your file.".into());
+                }
+                None => ui.set_status("That file has no colors { } block with accent, background and text.".into()),
+            }
+        });
+    }
+    {
+        let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
+        ui.on_bg_pick(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(p) = pick_image(&ui, &busy) {
+                match process_background(&p) {
+                    Ok(()) => {
+                        if let Some(i) = load_img("background.png") {
+                            ui.set_bg_image(i);
+                            ui.set_has_bg(true);
+                            apply_palette(&ui, &app.borrow().palette, true);
+                            ui.set_status("Background set".into());
+                        }
+                    }
+                    Err(e) => ui.set_status(e.into()),
+                }
+            }
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_bg_clear(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let _ = fs::remove_file(data_dir().join("background.png"));
+            ui.set_has_bg(false);
+            apply_palette(&ui, &app.borrow().palette, false);
+            ui.set_status("Background removed".into());
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_bg_dim_changed(move |v| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            a.cfg.bg_dim = v.clamp(0.0, 0.95);
+            a.cfg.save();
+            ui.set_bg_dim(a.cfg.bg_dim);
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_sound_toggled(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            match id.as_str() {
+                "click" => a.cfg.snd_click = !a.cfg.snd_click,
+                "volume" => a.cfg.snd_volume = !a.cfg.snd_volume,
+                "notify" => a.cfg.snd_notify = !a.cfg.snd_notify,
+                _ => {}
+            }
+            a.cfg.save();
+            apply_sound_flags(&a.cfg);
+            ui.set_snd_click(a.cfg.snd_click);
+            ui.set_snd_volume(a.cfg.snd_volume);
+            ui.set_snd_notify(a.cfg.snd_notify);
+        });
+    }
+    {
+        let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
+        ui.on_notif_sound_pick(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let picked = dialog_guard(&ui, &busy, || {
+                rfd::FileDialog::new().add_filter("WAV sound", &["wav"]).pick_file()
+            });
+            let Some(path) = picked else { return };
+            let ps = path.to_string_lossy().to_string();
+            match set_notif_sound(&ps) {
+                Ok(()) => {
+                    let mut a = app.borrow_mut();
+                    a.cfg.notif_sound = ps;
+                    a.cfg.save();
+                    ui.set_notif_sound_name(
+                        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into(),
+                    );
+                    play_notify(); // preview
+                }
+                Err(e) => ui.set_status(e.into()),
+            }
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_notif_sound_clear(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let _ = set_notif_sound("");
+            let mut a = app.borrow_mut();
+            a.cfg.notif_sound = String::new();
+            a.cfg.save();
+            ui.set_notif_sound_name("".into());
+            play_notify(); // preview
+        });
+    }
+
     // ---- tray icon
     let tray = {
         let a = app.borrow();
@@ -2044,6 +2738,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => (None, None, None),
     };
     let tickn = Cell::new(0u32);
+    let last_wpn: Cell<Option<SystemTime>> = Cell::new(None);
 
     // ---- hot corner + click-outside-to-close (one cheap timer)
     let tick = Timer::default();
@@ -2106,6 +2801,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let (Some(g), Ok(a)) = (&game_i, app.try_borrow()) {
                     if g.is_checked() != a.cfg.game {
                         g.set_checked(a.cfg.game);
+                    }
+                }
+            }
+            // every ~3 s: has Windows written a new notification? (just a file-time check)
+            if n % 38 == 0 {
+                let want = app
+                    .try_borrow()
+                    .map(|a| a.cfg.show_notifs || a.cfg.snd_notify)
+                    .unwrap_or(false);
+                if want {
+                    let m = wpn_mtime();
+                    if m != last_wpn.get() {
+                        last_wpn.set(m);
+                        request_notifs(ui.as_weak());
                     }
                 }
             }

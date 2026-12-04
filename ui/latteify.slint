@@ -2,9 +2,9 @@ import "../fonts/Gabarito-Regular.ttf";
 import "../fonts/Gabarito-Medium.ttf";
 import "../fonts/Gabarito-SemiBold.ttf";
 
-export struct TileData { id: string, glyph: string, title: string, subtitle: string, active: bool, dim: bool }
+export struct TileData { id: string, glyph: string, title: string, subtitle: string, active: bool, dim: bool, custom: bool }
 export struct Notif { id: string, app: string, title: string, body: string, time: string }
-export struct Metric { name: string, sub: string, value: string, color: color, bars: [float] }
+export struct Metric { name: string, sub: string, value: string, color: color, wave: image }
 export struct CalCell { day: string, cur: bool, today: bool }
 
 // Flipped by Rust when the panel opens/closes; drives the entrance animations.
@@ -13,22 +13,30 @@ export global Motion {
     in-out property <float> speed: 1.0;
 }
 
-global Theme {
-    out property <color> bg-top: #2a201d;
-    out property <color> bg-bottom: #171110;
-    out property <color> surface: #211a17;
-    out property <color> container: #2e2522;
-    out property <color> container-dim: #251d1a;
-    out property <color> container-hi: #3c312d;
-    out property <color> stroke: #ffffff10;
-    out property <color> primary: #ffb5a0;
-    out property <color> on-primary: #561f0f;
-    out property <color> primary-soft: #ffdbd0;
-    out property <color> text: #f4e4de;
-    out property <color> muted: #a8948d;
-    out property <color> danger: #b3261e;
-    out property <brush> primary-grad: @linear-gradient(135deg, #ffc6b2 0%, #ff9f86 100%);
+export global Theme {
+    in-out property <color> bg-top: #2a201d;
+    in-out property <color> bg-bottom: #171110;
+    in-out property <color> surface: #211a17;
+    in-out property <color> container: #2e2522;
+    in-out property <color> container-dim: #251d1a;
+    in-out property <color> container-hi: #3c312d;
+    in-out property <color> stroke: #ffffff10;
+    in-out property <color> primary: #ffb5a0;
+    in-out property <color> primary-hi: #ffc6b2;
+    in-out property <color> primary-lo: #ff9f86;
+    in-out property <color> on-primary: #561f0f;
+    in-out property <color> primary-soft: #ffdbd0;
+    in-out property <color> text: #f4e4de;
+    in-out property <color> muted: #a8948d;
+    in-out property <color> danger: #b3261e;
+    out property <brush> primary-grad: @linear-gradient(135deg, primary-hi 0%, primary-lo 100%);
     out property <easing> smooth: cubic-bezier(0.2, 0, 0, 1);
+}
+
+// Sound hooks (handled in Rust)
+export global Sfx {
+    callback click();
+    callback volume();
 }
 
 global Icons {
@@ -37,39 +45,63 @@ global Icons {
         if (n == "apps") { return @image-url("../icons/apps.svg"); }
         if (n == "arrow_back") { return @image-url("../icons/arrow_back.svg"); }
         if (n == "bluetooth") { return @image-url("../icons/bluetooth.svg"); }
+        if (n == "bolt") { return @image-url("../icons/bolt.svg"); }
+        if (n == "calculate") { return @image-url("../icons/calculate.svg"); }
         if (n == "calendar_month") { return @image-url("../icons/calendar_month.svg"); }
+        if (n == "chat") { return @image-url("../icons/chat.svg"); }
         if (n == "check") { return @image-url("../icons/check.svg"); }
         if (n == "chevron_left") { return @image-url("../icons/chevron_left.svg"); }
         if (n == "chevron_right") { return @image-url("../icons/chevron_right.svg"); }
         if (n == "close") { return @image-url("../icons/close.svg"); }
+        if (n == "cloud") { return @image-url("../icons/cloud.svg"); }
+        if (n == "code") { return @image-url("../icons/code.svg"); }
         if (n == "dark_mode") { return @image-url("../icons/dark_mode.svg"); }
         if (n == "delete") { return @image-url("../icons/delete.svg"); }
+        if (n == "download") { return @image-url("../icons/download.svg"); }
         if (n == "edit") { return @image-url("../icons/edit.svg"); }
+        if (n == "edit_note") { return @image-url("../icons/edit_note.svg"); }
         if (n == "expand_less") { return @image-url("../icons/expand_less.svg"); }
         if (n == "expand_more") { return @image-url("../icons/expand_more.svg"); }
+        if (n == "favorite") { return @image-url("../icons/favorite.svg"); }
+        if (n == "file_open") { return @image-url("../icons/file_open.svg"); }
         if (n == "folder") { return @image-url("../icons/folder.svg"); }
+        if (n == "headphones") { return @image-url("../icons/headphones.svg"); }
+        if (n == "home") { return @image-url("../icons/home.svg"); }
         if (n == "image") { return @image-url("../icons/image.svg"); }
+        if (n == "lan") { return @image-url("../icons/lan.svg"); }
         if (n == "language") { return @image-url("../icons/language.svg"); }
+        if (n == "lock") { return @image-url("../icons/lock.svg"); }
+        if (n == "mail") { return @image-url("../icons/mail.svg"); }
         if (n == "mic") { return @image-url("../icons/mic.svg"); }
         if (n == "mic_off") { return @image-url("../icons/mic_off.svg"); }
         if (n == "monitoring") { return @image-url("../icons/monitoring.svg"); }
+        if (n == "movie") { return @image-url("../icons/movie.svg"); }
+        if (n == "music_note") { return @image-url("../icons/music_note.svg"); }
         if (n == "notifications") { return @image-url("../icons/notifications.svg"); }
         if (n == "notifications_off") { return @image-url("../icons/notifications_off.svg"); }
+        if (n == "palette") { return @image-url("../icons/palette.svg"); }
         if (n == "person") { return @image-url("../icons/person.svg"); }
         if (n == "photo_camera") { return @image-url("../icons/photo_camera.svg"); }
         if (n == "power_settings_new") { return @image-url("../icons/power_settings_new.svg"); }
         if (n == "refresh") { return @image-url("../icons/refresh.svg"); }
+        if (n == "rocket_launch") { return @image-url("../icons/rocket_launch.svg"); }
+        if (n == "search") { return @image-url("../icons/search.svg"); }
         if (n == "settings") { return @image-url("../icons/settings.svg"); }
+        if (n == "shopping_cart") { return @image-url("../icons/shopping_cart.svg"); }
         if (n == "sports_esports") { return @image-url("../icons/sports_esports.svg"); }
+        if (n == "star") { return @image-url("../icons/star.svg"); }
         if (n == "swap_horiz") { return @image-url("../icons/swap_horiz.svg"); }
+        if (n == "terminal") { return @image-url("../icons/terminal.svg"); }
         if (n == "translate") { return @image-url("../icons/translate.svg"); }
         if (n == "volume_off") { return @image-url("../icons/volume_off.svg"); }
         if (n == "volume_up") { return @image-url("../icons/volume_up.svg"); }
+        if (n == "wallpaper") { return @image-url("../icons/wallpaper.svg"); }
         if (n == "wb_twilight") { return @image-url("../icons/wb_twilight.svg"); }
+        if (n == "wifi") { return @image-url("../icons/wifi.svg"); }
+        if (n == "wifi_off") { return @image-url("../icons/wifi_off.svg"); }
         return @image-url("../icons/apps.svg");
     }
 }
-
 
 component Icon inherits Image {
     in property <string> name;
@@ -102,7 +134,15 @@ component RoundButton inherits Rectangle {
         name: root.icon;
         tint: root.fg;
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: #ffffff12;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 140ms; }
+    }
+    ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 component Action inherits Rectangle {
@@ -122,7 +162,15 @@ component Action inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: #ffffff12;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 140ms; }
+    }
+    ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 component Switch inherits Rectangle {
@@ -142,7 +190,7 @@ component Switch inherits Rectangle {
         background: root.on ? Theme.on-primary : Theme.muted;
         animate x, width, background { duration: 200ms; easing: Theme.smooth; }
     }
-    ta := TouchArea { clicked => { root.toggled(); } }
+    ta := TouchArea { clicked => { Sfx.click(); root.toggled(); } }
 }
 
 component Chip inherits Rectangle {
@@ -162,7 +210,15 @@ component Chip inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: #ffffff12;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 140ms; }
+    }
+    ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 component Field inherits Rectangle {
@@ -222,7 +278,15 @@ component NavRow inherits Rectangle {
     }
     Text { x: 52px; height: parent.height; vertical-alignment: center; text: root.text; font-size: 13px; font-weight: 500; color: Theme.text; }
     Icon { x: parent.width - 34px; y: (parent.height - self.height) / 2; width: 18px; height: 18px; name: "chevron_right"; tint: Theme.muted; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: #ffffff12;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 140ms; }
+    }
+    ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 component SwitchRow inherits Rectangle {
@@ -334,8 +398,18 @@ component Tile inherits Rectangle {
         border-radius: ta.pressed ? 18px : self.height / 2;
         background: root.data.active ? Theme.primary-grad : (root.data.dim ? Theme.container-dim : Theme.container);
         border-width: 1px;
-        border-color: root.data.active ? #ffffff30 : Theme.stroke;
+        border-color: root.data.active ? #ffffff30 : (ta.has-hover ? Theme.primary.with-alpha(0.65) : Theme.stroke);
         animate border-radius { duration: 160ms; easing: Theme.smooth; }
+        animate border-color { duration: 160ms; }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: @linear-gradient(90deg, #ffffff1c 0%, #ffffff00 75%);
+            opacity: ta.has-hover ? 1 : 0;
+            animate opacity { duration: 200ms; }
+        }
 
         Rectangle {
             x: 8px;
@@ -343,8 +417,8 @@ component Tile inherits Rectangle {
             width: 38px;
             height: 38px;
             border-radius: 19px;
-            background: root.data.active ? #ffffff44 : Theme.container-hi;
-            animate background { duration: 220ms; }
+            background: root.data.active ? #ffffff44 : (ta.has-hover ? Theme.primary.with-alpha(0.28) : Theme.container-hi);
+            animate background { duration: 200ms; }
             Icon {
                 x: 9px;
                 y: 9px;
@@ -373,7 +447,7 @@ component Tile inherits Rectangle {
                 overflow: elide;
             }
         }
-        ta := TouchArea { clicked => { root.clicked(); } }
+        ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
     }
 }
 
@@ -454,7 +528,15 @@ component AddTile inherits Rectangle {
     animate border-color { duration: 150ms; }
     Icon { x: 17px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; name: "add"; tint: Theme.primary; }
     Text { x: 56px; height: parent.height; vertical-alignment: center; text: "New launcher"; font-size: 12px; font-weight: 500; color: Theme.text; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: #ffffff12;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 140ms; }
+    }
+    ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 component VolumeBar inherits Rectangle {
@@ -471,7 +553,7 @@ component VolumeBar inherits Rectangle {
 
     property <length> fill-w: 20px + root.value * (root.width - 20px);
 
-    function set(x: length) {
+    function set(x: float) {
         root.value = Math.min(Math.max((x - 20px) / (root.width - 40px), 0), 1);
         root.changed(root.value);
     }
@@ -505,6 +587,8 @@ component VolumeBar inherits Rectangle {
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
                 root.set(self.mouse-x);
+            } else if (e.kind == PointerEventKind.up) {
+                Sfx.volume();
             }
         }
         moved => {
@@ -526,7 +610,7 @@ component PillTab inherits Rectangle {
         Icon { name: root.icon; width: 18px; height: 18px; y: (parent.height - self.height) / 2; tint: root.active ? Theme.on-primary : Theme.muted; animate colorize { duration: 200ms; } }
         Text { text: root.text; font-size: 11px; font-weight: 600; vertical-alignment: center; color: root.active ? Theme.on-primary : Theme.muted; animate color { duration: 200ms; } }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 component TabPill inherits Rectangle {
@@ -571,7 +655,47 @@ component LangButton inherits Rectangle {
         overflow: elide;
     }
     Icon { x: parent.width - 28px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; name: "expand_more"; tint: Theme.muted; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: #ffffff12;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 140ms; }
+    }
+    ta := TouchArea { clicked => { Sfx.click(); root.clicked(); } }
+}
+
+component Swatch inherits Rectangle {
+    in property <color> c1;
+    in property <color> c2;
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> on;
+    callback clicked;
+    Rectangle {
+        x: (parent.width - 44px) / 2;
+        y: 0px;
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: root.icon != "" ? Theme.container-hi : @linear-gradient(135deg, root.c1 0%, root.c1 50%, root.c2 50%, root.c2 100%);
+        border-width: root.on ? 3px : 1px;
+        border-color: root.on ? Theme.primary : Theme.stroke;
+        animate border-width { duration: 150ms; }
+        if root.icon != "": Icon { x: 12px; y: 12px; width: 20px; height: 20px; name: root.icon; tint: Theme.primary; }
+    }
+    Text {
+        y: 48px;
+        width: parent.width;
+        horizontal-alignment: center;
+        text: root.label;
+        font-size: 10px;
+        font-weight: root.on ? 600 : 400;
+        color: root.on ? Theme.primary : Theme.muted;
+        overflow: elide;
+    }
+    TouchArea { clicked => { Sfx.click(); root.clicked(); } }
 }
 
 // Banner + profile picture (+ greeting row when not editing)
@@ -684,9 +808,9 @@ component Hero inherits Rectangle {
     }
 
     if !root.editable: VerticalLayout {
-        x: 96px;
+        x: 98px;
         y: 124px;
-        width: parent.width - 96px - 124px;
+        width: parent.width - 98px - 4px;
         height: 44px;
         alignment: center;
         spacing: 3px;
@@ -694,14 +818,14 @@ component Hero inherits Rectangle {
         Text { text: root.uptime; font-size: 10px; color: Theme.muted; }
     }
     if !root.editable: HorizontalLayout {
-        x: parent.width - 120px;
-        y: 129px;
+        x: parent.width - 120px - 10px;
+        y: 10px;
         width: 120px;
         height: 36px;
         spacing: 6px;
-        RoundButton { icon: "refresh"; clicked => { root.refresh(); } }
-        RoundButton { icon: "settings"; fill: Theme.container-hi; clicked => { root.edit(); } }
-        RoundButton { icon: "power_settings_new"; fill: Theme.danger; fg: white; clicked => { root.power(); } }
+        RoundButton { icon: "refresh"; fill: #00000066; fg: white; clicked => { root.refresh(); } }
+        RoundButton { icon: "settings"; fill: #00000066; fg: white; clicked => { root.edit(); } }
+        RoundButton { icon: "power_settings_new"; fill: #b3261ecc; fg: white; clicked => { root.power(); } }
     }
 }
 
@@ -735,6 +859,18 @@ export component Sidebar inherits Window {
     in property <bool> show-volume: true;
     in property <bool> show-notifs: true;
 
+    // appearance + sounds
+    in-out property <int> theme-index: 0;
+    in property <string> qml-name;
+    in-out property <bool> has-bg;
+    in-out property <image> bg-image;
+    in-out property <float> bg-dim: 0.55;
+    in-out property <int> popup-style: 0;
+    in-out property <bool> snd-click: true;
+    in-out property <bool> snd-volume: true;
+    in-out property <bool> snd-notify: true;
+    in property <string> notif-sound-name;
+
     // general settings
     in-out property <bool> autostart;
     in-out property <float> corner-v: 0.25;
@@ -756,6 +892,8 @@ export component Sidebar inherits Window {
     in-out property <string> lf-name;
     in-out property <int> lf-kind: 0;
     in-out property <string> lf-target;
+    in-out property <string> lf-icon;
+    in-out property <string> lf-sub;
 
     // dock
     in-out property <int> dock-tab: 0;
@@ -794,7 +932,7 @@ export component Sidebar inherits Window {
     callback dismiss();
     callback tile-moved(string, bool, float);
     callback launcher-edit(string);
-    callback launcher-save(string, string, int, string);
+    callback launcher-save(string, string, int, string, string, string);
     callback launcher-delete(string);
     callback launcher-preset(int);
     callback browse(int);
@@ -809,6 +947,15 @@ export component Sidebar inherits Window {
     callback tr-settings-changed();
     callback cal-shift(int);
     callback cal-today();
+    callback theme-pick(int);
+    callback theme-qml();
+    callback bg-pick();
+    callback bg-clear();
+    callback bg-dim-changed(float);
+    callback popup-changed(int);
+    callback sound-toggled(string);
+    callback notif-sound-pick();
+    callback notif-sound-clear();
 
     property <length> dock-h: root.dock-tab == 0 ? 340px : (root.dock-tab == 1 ? 392px : (root.tr-settings ? 600px : 400px));
 
@@ -827,6 +974,18 @@ export component Sidebar inherits Window {
             root.drag-id = "";
             root.drag-live = false;
         }
+    }
+
+    if root.has-bg: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.bg-image;
+        image-fit: cover;
+    }
+    if root.has-bg: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg-bottom.with-alpha(root.bg-dim);
     }
 
     FocusScope {
@@ -1126,14 +1285,7 @@ export component Sidebar inherits Window {
                                         border-radius: 10px;
                                         background: Theme.container-dim;
                                         clip: true;
-                                        for b[j] in m.bars: Rectangle {
-                                            x: j * 3px;
-                                            width: 2px;
-                                            height: Math.max(b, 0.03) * 44px;
-                                            y: 45px - self.height;
-                                            border-radius: 1px;
-                                            background: m.color;
-                                        }
+                                        Image { x: 0; y: 0; width: parent.width; height: parent.height; source: m.wave; image-fit: fill; }
                                     }
                                     Text { x: 146px; y: 9px; text: m.name; font-size: 13px; font-weight: 600; color: Theme.text; }
                                     Text { x: 146px; y: 27px; width: parent.width - 156px; text: m.sub; font-size: 10px; color: Theme.muted; overflow: elide; }
@@ -1310,11 +1462,11 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: parent.height;
                         viewport-width: self.width;
-                        viewport-height: 740px;
+                        viewport-height: 1430px;
 
                         VerticalLayout {
                             width: cflick.viewport-width;
-                            height: 740px;
+                            height: 1430px;
                             spacing: 10px;
 
                             Hero {
@@ -1346,6 +1498,105 @@ export component Sidebar inherits Window {
                             Text { text: "Sections"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
                             SwitchRow { text: "Volume slider"; on: root.show-volume; toggled => { root.section-toggled("volume"); } }
                             SwitchRow { text: "Notifications"; on: root.show-notifs; toggled => { root.section-toggled("notifs"); } }
+
+                            Text { text: "Appearance"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
+
+                            Rectangle {
+                                height: 150px;
+                                border-radius: 22px;
+                                background: Theme.container;
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 10px; text: "Color theme"; font-size: 12px; font-weight: 500; color: Theme.text; }
+                                HorizontalLayout {
+                                    x: 10px;
+                                    y: 32px;
+                                    width: parent.width - 20px;
+                                    height: 64px;
+                                    spacing: 4px;
+                                    Swatch { c1: #2a201d; c2: #ffb5a0; label: "Latte"; on: root.theme-index == 0; clicked => { root.theme-pick(0); } }
+                                    Swatch { c1: #1f2a21; c2: #a9d38a; label: "Matcha"; on: root.theme-index == 1; clicked => { root.theme-pick(1); } }
+                                    Swatch { c1: #1c2233; c2: #aac7ff; label: "Midnight"; on: root.theme-index == 2; clicked => { root.theme-pick(2); } }
+                                    Swatch { icon: "palette"; label: root.qml-name == "" ? "From file" : root.qml-name; on: root.theme-index == 3; clicked => { root.theme-pick(3); } }
+                                }
+                                Action {
+                                    x: 14px;
+                                    y: 102px;
+                                    width: parent.width - 28px;
+                                    height: 36px;
+                                    text: "Load colors from a .qml theme";
+                                    clicked => { root.theme-qml(); }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 140px;
+                                border-radius: 22px;
+                                background: Theme.container;
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 10px; text: "Background image"; font-size: 12px; font-weight: 500; color: Theme.text; }
+                                HorizontalLayout {
+                                    x: 14px;
+                                    y: 32px;
+                                    width: parent.width - 28px;
+                                    height: 36px;
+                                    spacing: 8px;
+                                    Action { text: "Choose image"; clicked => { root.bg-pick(); } }
+                                    Action { text: "Remove"; clicked => { root.bg-clear(); } }
+                                }
+                                Text { x: 18px; y: 82px; text: "Dimming"; font-size: 11px; color: Theme.muted; }
+                                Text { x: parent.width - self.width - 18px; y: 82px; text: Math.round(root.bg-dim * 100) + "%"; font-size: 11px; font-weight: 600; color: Theme.primary; }
+                                Slide {
+                                    x: 12px;
+                                    y: 102px;
+                                    width: parent.width - 24px;
+                                    value: root.bg-dim;
+                                    changed(v) => { root.bg-dim-changed(v); }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 72px;
+                                border-radius: 22px;
+                                background: Theme.container;
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 11px; text: "Popup style"; font-size: 12px; font-weight: 500; color: Theme.text; }
+                                HorizontalLayout {
+                                    x: 12px;
+                                    y: 33px;
+                                    width: parent.width - 24px;
+                                    height: 30px;
+                                    spacing: 6px;
+                                    Chip { height: 30px; text: "Fade"; on: root.popup-style == 0; clicked => { root.popup-style = 0; root.popup-changed(0); } }
+                                    Chip { height: 30px; text: "Island"; on: root.popup-style == 1; clicked => { root.popup-style = 1; root.popup-changed(1); } }
+                                }
+                            }
+
+                            Text { text: "Sounds"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
+                            SwitchRow { text: "Click sound"; on: root.snd-click; toggled => { root.sound-toggled("click"); } }
+                            SwitchRow { text: "Volume change sound"; on: root.snd-volume; toggled => { root.sound-toggled("volume"); } }
+                            SwitchRow { text: "Notification sound"; on: root.snd-notify; toggled => { root.sound-toggled("notify"); } }
+
+                            Rectangle {
+                                height: 92px;
+                                border-radius: 22px;
+                                background: Theme.container;
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 10px; text: "Custom notification sound"; font-size: 12px; font-weight: 500; color: Theme.text; }
+                                Text { x: 18px; y: 28px; width: parent.width - 36px; text: root.notif-sound-name == "" ? "Using the built-in chime (.wav files only)" : root.notif-sound-name; font-size: 10px; color: Theme.muted; overflow: elide; }
+                                HorizontalLayout {
+                                    x: 14px;
+                                    y: 48px;
+                                    width: parent.width - 28px;
+                                    height: 34px;
+                                    spacing: 8px;
+                                    Action { height: 34px; text: "Choose .wav"; clicked => { root.notif-sound-pick(); } }
+                                    Action { height: 34px; text: "Use default"; clicked => { root.notif-sound-clear(); } }
+                                }
+                            }
 
                             Text { text: "General"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
                             SwitchRow { text: "Start with Windows"; on: root.autostart; toggled => { root.autostart-toggled(); } }
@@ -1499,7 +1750,7 @@ export component Sidebar inherits Window {
                         tapped => {
                             root.drag-id = "";
                             root.drag-live = false;
-                            if (t.subtitle != "Quick tile") { root.launcher-edit(t.id); }
+                            if (t.custom) { root.launcher-edit(t.id); }
                         }
                     }
 
@@ -1524,7 +1775,7 @@ export component Sidebar inherits Window {
                             tapped => {
                                 root.drag-id = "";
                                 root.drag-live = false;
-                                if (t.subtitle != "Quick tile") { root.launcher-edit(t.id); }
+                                if (t.custom) { root.launcher-edit(t.id); }
                             }
                         }
                         AddTile {
@@ -1535,6 +1786,8 @@ export component Sidebar inherits Window {
                                 root.lf-id = "";
                                 root.lf-name = "";
                                 root.lf-target = "";
+                                root.lf-icon = "";
+                                root.lf-sub = "";
                                 root.lf-kind = 0;
                                 root.lf-open = true;
                             }
@@ -1586,7 +1839,7 @@ export component Sidebar inherits Window {
             }
             Rectangle {
                 width: parent.width;
-                height: 420px;
+                height: root.lf-id == "" ? 600px : 506px;
                 y: root.lf-open ? parent.height - self.height : parent.height + 20px;
                 visible: self.y < parent.height;
                 border-radius: 28px;
@@ -1627,6 +1880,7 @@ export component Sidebar inherits Window {
                     }
 
                     Field { label: "Name"; text <=> root.lf-name; }
+                    Field { label: "Subtitle"; text <=> root.lf-sub; }
 
                     HorizontalLayout {
                         height: 32px;
@@ -1640,11 +1894,35 @@ export component Sidebar inherits Window {
                     Field { label: root.lf-kind == 3 ? "Game" : "Target"; text <=> root.lf-target; }
 
                     Text {
-                        height: 28px;
+                        height: 26px;
                         wrap: word-wrap;
                         font-size: 10px;
                         color: Theme.muted;
                         text: root.lf-kind == 0 ? "Pick an .exe or shortcut with Browse, or type a program like calc.exe" : (root.lf-kind == 1 ? "Pick a folder, or type a path like shell:Downloads" : (root.lf-kind == 2 ? "Full link, e.g. https://youtube.com" : "Paste the game link or its number. Opens through Roblox."));
+                    }
+
+                    Text { text: "Icon"; font-size: 10px; color: Theme.muted; height: 12px; }
+                    Rectangle {
+                        height: 120px;
+                        for ic[i] in ["apps", "sports_esports", "language", "folder", "terminal", "code", "music_note", "movie", "photo_camera", "mail", "chat", "cloud", "download", "home", "search", "favorite", "star", "bolt", "rocket_launch", "shopping_cart", "headphones", "edit_note", "calculate", "lock"]: Rectangle {
+                            x: Math.mod(i, 8) * (parent.width / 8);
+                            y: Math.floor(i / 8) * 40px;
+                            width: parent.width / 8;
+                            height: 40px;
+                            Rectangle {
+                                x: (parent.width - 36px) / 2;
+                                y: 2px;
+                                width: 36px;
+                                height: 36px;
+                                border-radius: ip.pressed ? 10px : 18px;
+                                background: root.lf-icon == ic ? Theme.primary-grad : (ip.has-hover ? Theme.container-hi : transparent);
+                                border-width: root.lf-icon == ic ? 0px : 1px;
+                                border-color: Theme.stroke;
+                                animate border-radius { duration: 150ms; easing: Theme.smooth; }
+                                Icon { x: 9px; y: 9px; width: 18px; height: 18px; name: ic; tint: root.lf-icon == ic ? Theme.on-primary : Theme.text; }
+                            }
+                            ip := TouchArea { clicked => { Sfx.click(); root.lf-icon = ic; } }
+                        }
                     }
 
                     HorizontalLayout {
@@ -1655,7 +1933,7 @@ export component Sidebar inherits Window {
                             text: "Save";
                             fill: Theme.primary-grad;
                             fg: Theme.on-primary;
-                            clicked => { root.launcher-save(root.lf-id, root.lf-name, root.lf-kind, root.lf-target); }
+                            clicked => { root.launcher-save(root.lf-id, root.lf-name, root.lf-kind, root.lf-target, root.lf-icon, root.lf-sub); }
                         }
                         if root.lf-id != "": Action {
                             text: "Delete";
