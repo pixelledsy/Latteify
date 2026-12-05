@@ -19,28 +19,44 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use std::os::windows::process::CommandExt;
 use windows::{
     core::{w, PCWSTR},
+    Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
     Win32::{
-        Foundation::{BOOL, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{
+            CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_BUFFER_OVERFLOW, HANDLE, HMODULE, HWND,
+            LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+        },
         Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn},
+        NetworkManagement::{
+            IpHelper::{
+                GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+                IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+            },
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN},
         Media::Audio::{
             eCapture, eMultimedia, eRender, EDataFlow, Endpoints::IAudioEndpointVolume,
             IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMORY,
             SND_NODEFAULT,
         },
         System::{
-            Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+            Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED},
             Performance::{
                 PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
                 PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
             },
             SystemInformation::{GetLocalTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
-            Threading::{GetCurrentProcess, SetProcessWorkingSetSize},
+            Threading::{
+                CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
+                SetProcessWorkingSetSize, WaitForSingleObject, EVENT_MODIFY_STATE,
+            },
         },
         UI::{
             HiDpi::GetDpiForSystem,
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{AttachThreadInput, GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
                 DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, ShellExecuteW,
                 QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -83,7 +99,7 @@ thread_local! {
 
 // ============================================================ constants
 
-const BUILTIN: [&str; 6] = ["bluetooth", "mic", "output", "night", "dark", "game"];
+const BUILTIN: [&str; 7] = ["bluetooth", "mic", "output", "night", "dark", "game", "network"];
 const MAX_TILES: usize = 8;
 
 // First 14 keep the old order so saved language choices stay valid.
@@ -159,6 +175,7 @@ struct Config {
     theme: i32, // 0 latte, 1 matcha, 2 midnight, 3 qml file
     qml_path: String,
     bg_dim: f32,
+    bg_blur: f32,
     snd_click: bool,
     snd_volume: bool,
     snd_notify: bool,
@@ -206,6 +223,7 @@ impl Config {
             theme: 0,
             qml_path: String::new(),
             bg_dim: 0.55,
+            bg_blur: 0.6,
             snd_click: true,
             snd_volume: true,
             snd_notify: true,
@@ -254,6 +272,7 @@ impl Config {
                 "popup" => c.popup = v.parse::<i32>().unwrap_or(0).clamp(0, 1),
                 "theme" => c.theme = v.parse::<i32>().unwrap_or(0).clamp(0, 3),
                 "qml_path" => c.qml_path = v.to_string(),
+                "bg_blur" => c.bg_blur = v.parse::<f32>().unwrap_or(0.6).clamp(0.0, 1.0),
                 "bg_dim" => c.bg_dim = v.parse::<f32>().unwrap_or(0.55).clamp(0.0, 0.95),
                 "snd_click" => c.snd_click = v == "1",
                 "snd_volume" => c.snd_volume = v == "1",
@@ -295,6 +314,7 @@ impl Config {
         }
         s.push_str(&format!("dock={}\ncorner_ms={}\nanim={}\n", self.dock_tab, self.corner_ms, self.anim));
         s.push_str(&format!("popup={}\ntheme={}\nqml_path={}\nbg_dim={}\n", self.popup, self.theme, clean(&self.qml_path), self.bg_dim));
+        s.push_str(&format!("bg_blur={}\n", self.bg_blur));
         s.push_str(&format!(
             "snd_click={}\nsnd_volume={}\nsnd_notify={}\nnotif_sound={}\n",
             self.snd_click as u8,
@@ -1069,7 +1089,7 @@ fn apply_palette(ui: &Sidebar, p: &Palette, glass: bool) {
     t.set_container(c.col());
     t.set_container_dim(cd.col());
     t.set_container_hi(ch.col());
-    t.set_stroke(p.stroke.col());
+    t.set_stroke(if glass { Rgba(255, 255, 255, 48).col() } else { p.stroke.col() });
     t.set_primary(p.primary.col());
     t.set_primary_hi(p.primary_hi.col());
     t.set_primary_lo(p.primary_lo.col());
@@ -1142,7 +1162,10 @@ fn process_background(src: &Path) -> Result<(), String> {
     let img = image::open(src).map_err(|e| e.to_string())?;
     // Stored small on purpose: it saves memory and the upscale acts as a soft blur.
     let out = img.resize_to_fill(190, 500, FilterType::Triangle).to_rgba8();
-    out.save(data_dir().join("background.png")).map_err(|e| e.to_string())
+    out.save(data_dir().join("background.png")).map_err(|e| e.to_string())?;
+    // a second, blurred copy: the "Blur" slider cross-fades between the two
+    let blurred = image::imageops::blur(&out, 7.0);
+    blurred.save(data_dir().join("background_blur.png")).map_err(|e| e.to_string())
 }
 
 // ============================================================ system graph (wave)
@@ -1187,6 +1210,556 @@ fn wave_image(hist: &VecDeque<f32>, c: [u8; 3]) -> Image {
         }
     }
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&buf, W as u32, H as u32))
+}
+
+// ============================================================ network (Ethernet + Wi-Fi)
+
+#[derive(Clone, Default)]
+struct NetInfo {
+    eth_up: bool,
+    eth_name: String,
+    eth_bps: u64,
+    eth_ip: String,
+    wifi_present: bool,
+    wifi_on: bool,
+    wifi_ssid: String,
+    wifi_signal: u8,
+}
+
+struct WifiNet {
+    ssid: String,
+    signal: u8,
+    secured: bool,
+    saved: bool,
+    connected: bool,
+}
+
+thread_local! {
+    static NET: RefCell<NetInfo> = RefCell::new(NetInfo::default());
+}
+
+fn speed_text(bps: u64) -> String {
+    if bps == 0 {
+        "n/a".into()
+    } else if bps >= 1_000_000_000 {
+        let g = bps as f64 / 1e9;
+        if (g - g.round()).abs() < 0.05 {
+            format!("{:.0} Gbps", g)
+        } else {
+            format!("{:.1} Gbps", g)
+        }
+    } else {
+        format!("{} Mbps", bps / 1_000_000)
+    }
+}
+
+fn fmt_rate(b: f64) -> String {
+    if b >= 1_048_576.0 {
+        format!("{:.1} MB/s", b / 1_048_576.0)
+    } else {
+        format!("{:.0} KB/s", b / 1024.0)
+    }
+}
+
+fn wifi_icon(sig: u8) -> &'static str {
+    if sig >= 75 {
+        "network_wifi"
+    } else if sig >= 50 {
+        "network_wifi_3_bar"
+    } else if sig >= 25 {
+        "network_wifi_2_bar"
+    } else {
+        "network_wifi_1_bar"
+    }
+}
+
+/// icon, title, subtitle, active, dim  (Ethernet has priority over Wi-Fi)
+fn net_tile(n: &NetInfo) -> (String, String, String, bool, bool) {
+    if n.eth_up {
+        ("lan".into(), "Ethernet".into(), format!("Connected • {}", speed_text(n.eth_bps)), true, false)
+    } else if !n.wifi_ssid.is_empty() {
+        (wifi_icon(n.wifi_signal).into(), "Wi-Fi".into(), n.wifi_ssid.clone(), true, false)
+    } else if n.wifi_present {
+        if n.wifi_on {
+            ("network_wifi".into(), "Wi-Fi".into(), "Not connected".into(), false, true)
+        } else {
+            ("wifi_off".into(), "Wi-Fi".into(), "Off".into(), false, true)
+        }
+    } else {
+        ("lan".into(), "Network".into(), "Not connected".into(), false, true)
+    }
+}
+
+unsafe fn first_ipv4(mut ua: *const IP_ADAPTER_UNICAST_ADDRESS_LH) -> String {
+    while !ua.is_null() {
+        let u = &*ua;
+        let sa = u.Address.lpSockaddr;
+        if !sa.is_null() && (*sa).sa_family == AF_INET {
+            let sin = sa as *const SOCKADDR_IN;
+            let raw = (*sin).sin_addr.S_un.S_addr;
+            let ip = std::net::Ipv4Addr::from(u32::from_be(raw));
+            if !ip.is_link_local() {
+                return ip.to_string();
+            }
+        }
+        ua = u.Next;
+    }
+    String::new()
+}
+
+fn read_adapters(info: &mut NetInfo) {
+    unsafe {
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size = 16384u32;
+        let mut buf = vec![0u8; size as usize];
+        let mut ret = GetAdaptersAddresses(
+            AF_UNSPEC.0 as u32,
+            flags,
+            None,
+            Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+            &mut size,
+        );
+        if ret == ERROR_BUFFER_OVERFLOW.0 {
+            buf = vec![0u8; size as usize];
+            ret = GetAdaptersAddresses(
+                AF_UNSPEC.0 as u32,
+                flags,
+                None,
+                Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+                &mut size,
+            );
+        }
+        if ret != 0 {
+            return;
+        }
+        let mut best: Option<(bool, String, u64, String)> = None;
+        let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !p.is_null() {
+            let a = &*p;
+            let up = a.OperStatus == IfOperStatusUp;
+            if a.IfType == 71 {
+                info.wifi_present = true;
+            }
+            if a.IfType == 6 && up {
+                let name = a.FriendlyName.to_string().unwrap_or_default();
+                let lower = name.to_lowercase();
+                let virt = ["vethernet", "vmware", "virtualbox", "hyper-v", "bluetooth", "loopback"]
+                    .iter()
+                    .any(|v| lower.contains(v));
+                if !virt {
+                    let gw = !a.FirstGatewayAddress.is_null();
+                    let ip = first_ipv4(a.FirstUnicastAddress as *const IP_ADAPTER_UNICAST_ADDRESS_LH);
+                    let better = match &best {
+                        None => true,
+                        Some(b) => gw && !b.0,
+                    };
+                    if better {
+                        best = Some((gw, name, a.TransmitLinkSpeed, ip));
+                    }
+                }
+            }
+            p = a.Next;
+        }
+        if let Some((_, name, bps, ip)) = best {
+            info.eth_up = true;
+            info.eth_name = name;
+            info.eth_bps = bps;
+            info.eth_ip = ip;
+        }
+    }
+}
+
+fn netsh(args: &str) -> String {
+    Command::new("netsh")
+        .raw_arg(args)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
+/// (connected network name, signal %). Matches the English output of `netsh wlan show interfaces`.
+fn wifi_connection() -> (String, u8) {
+    let out = netsh("wlan show interfaces");
+    let (mut ssid, mut signal, mut connected) = (String::new(), 0u8, false);
+    for line in out.lines() {
+        let Some((k, v)) = line.trim().split_once(':') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        if k.eq_ignore_ascii_case("SSID") {
+            ssid = v.to_string();
+        } else if k.eq_ignore_ascii_case("State") {
+            connected = v.eq_ignore_ascii_case("connected");
+        } else if k.eq_ignore_ascii_case("Signal") {
+            signal = v.trim_end_matches('%').trim().parse().unwrap_or(0);
+        }
+    }
+    if connected {
+        (ssid, signal)
+    } else {
+        (String::new(), 0)
+    }
+}
+
+fn wifi_profiles() -> Vec<String> {
+    netsh("wlan show profiles")
+        .lines()
+        .filter_map(|l| {
+            if !l.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let (_, v) = l.split_once(':')?;
+            let v = v.trim();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            }
+        })
+        .collect()
+}
+
+fn wifi_networks(current: &str) -> Vec<WifiNet> {
+    let profiles = wifi_profiles();
+    let out = netsh("wlan show networks mode=bssid");
+    let mut nets: Vec<WifiNet> = Vec::new();
+    for line in out.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("SSID ") {
+            if let Some((num, name)) = rest.split_once(':') {
+                let n = num.trim();
+                if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                    nets.push(WifiNet {
+                        ssid: name.trim().to_string(),
+                        signal: 0,
+                        secured: false,
+                        saved: false,
+                        connected: false,
+                    });
+                    continue;
+                }
+            }
+        }
+        if let Some(n) = nets.last_mut() {
+            if let Some((_, v)) = t.split_once(':') {
+                let v = v.trim();
+                if let Some(pct) = v.strip_suffix('%') {
+                    if let Ok(x) = pct.trim().parse::<u8>() {
+                        n.signal = n.signal.max(x);
+                    }
+                } else {
+                    let u = v.to_uppercase();
+                    if u.contains("WPA") || u.contains("WEP") || u.contains("RSN") || u.contains("SAE") {
+                        n.secured = true;
+                    }
+                }
+            }
+        }
+    }
+    // hidden networks have an empty name; merge duplicates
+    let mut merged: Vec<WifiNet> = Vec::new();
+    for n in nets.into_iter().filter(|n| !n.ssid.is_empty()) {
+        if let Some(m) = merged.iter_mut().find(|m| m.ssid == n.ssid) {
+            m.signal = m.signal.max(n.signal);
+            m.secured |= n.secured;
+        } else {
+            merged.push(n);
+        }
+    }
+    for n in &mut merged {
+        n.saved = profiles.iter().any(|p| *p == n.ssid);
+        n.connected = !current.is_empty() && n.ssid == current;
+    }
+    merged.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then(b.saved.cmp(&a.saved))
+            .then(b.signal.cmp(&a.signal))
+    });
+    merged
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("No response from Windows").to_string()
+}
+
+fn wifi_connect(ssid: &str) -> Result<(), String> {
+    if ssid.contains('"') {
+        return Err("Unsupported network name".into());
+    }
+    let out = netsh(&format!("wlan connect name=\"{}\"", ssid));
+    if out.to_lowercase().contains("success") {
+        Ok(())
+    } else {
+        Err(first_line(&out))
+    }
+}
+
+fn wifi_disconnect() -> Result<(), String> {
+    let out = netsh("wlan disconnect");
+    if out.to_lowercase().contains("success") {
+        Ok(())
+    } else {
+        Err(first_line(&out))
+    }
+}
+
+fn wifi_forget(ssid: &str) -> Result<(), String> {
+    if ssid.contains('"') {
+        return Err("Unsupported network name".into());
+    }
+    let out = netsh(&format!("wlan delete profile name=\"{}\"", ssid));
+    if out.to_lowercase().contains("deleted") {
+        Ok(())
+    } else {
+        Err(first_line(&out))
+    }
+}
+
+fn wifi_radio_state() -> Option<bool> {
+    let radios = Radio::GetRadiosAsync().ok()?.get().ok()?;
+    for r in radios {
+        if r.Kind().ok()? == RadioKind::WiFi {
+            return Some(r.State().ok()? == RadioState::On);
+        }
+    }
+    None
+}
+
+fn wifi_radio_set(on: bool) -> Result<(), String> {
+    let access = Radio::RequestAccessAsync()
+        .map_err(|e| e.to_string())?
+        .get()
+        .map_err(|e| e.to_string())?;
+    if access != RadioAccessStatus::Allowed {
+        return Err("Windows blocked access to the Wi-Fi radio".into());
+    }
+    let radios = Radio::GetRadiosAsync()
+        .map_err(|e| e.to_string())?
+        .get()
+        .map_err(|e| e.to_string())?;
+    let want = if on { RadioState::On } else { RadioState::Off };
+    for r in radios {
+        if r.Kind().map_err(|e| e.to_string())? == RadioKind::WiFi {
+            let st = r
+                .SetStateAsync(want)
+                .map_err(|e| e.to_string())?
+                .get()
+                .map_err(|e| e.to_string())?;
+            if st != RadioAccessStatus::Allowed {
+                return Err("Windows refused to change the Wi-Fi radio".into());
+            }
+            return Ok(());
+        }
+    }
+    Err("No Wi-Fi radio found".into())
+}
+
+fn gather_net(scan: bool) -> (NetInfo, Vec<WifiNet>) {
+    let mut info = NetInfo::default();
+    read_adapters(&mut info);
+    let mut list = Vec::new();
+    if info.wifi_present {
+        let (ssid, sig) = wifi_connection();
+        info.wifi_ssid = ssid;
+        info.wifi_signal = sig;
+        info.wifi_on = wifi_radio_state().unwrap_or(true);
+        if scan && info.wifi_on {
+            list = wifi_networks(&info.wifi_ssid);
+        }
+    }
+    (info, list)
+}
+
+fn apply_net_to_ui(ui: &Sidebar, n: &NetInfo, rows: Option<Vec<WifiNet>>) {
+    let (icon, title, sub, _, _) = net_tile(n);
+    ui.set_net_icon(icon.into());
+    ui.set_net_title(title.into());
+    ui.set_net_sub(sub.into());
+    ui.set_eth_present(n.eth_up);
+    ui.set_eth_name(n.eth_name.clone().into());
+    ui.set_eth_speed(speed_text(n.eth_bps).into());
+    ui.set_eth_ip(if n.eth_ip.is_empty() { "n/a".into() } else { n.eth_ip.clone() }.into());
+    ui.set_wifi_present(n.wifi_present);
+    ui.set_wifi_on(n.wifi_on);
+    if let Some(list) = rows {
+        let items: Vec<WifiRow> = list
+            .into_iter()
+            .map(|w| WifiRow {
+                icon: wifi_icon(w.signal).into(),
+                sub: if w.connected {
+                    "Connected".into()
+                } else if w.saved {
+                    "Saved".into()
+                } else {
+                    "Not saved".into()
+                },
+                ssid: w.ssid.into(),
+                secured: w.secured,
+                saved: w.saved,
+                connected: w.connected,
+            })
+            .collect();
+        ui.set_wifi_rows(ModelRc::new(VecModel::from(items)));
+    }
+}
+
+/// Reads network state on a background thread, then updates the tile and the popup.
+fn request_net(weak: slint::Weak<Sidebar>, scan: bool, msg: Option<String>) {
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let (info, list) = gather_net(scan);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            NET.with(|n| *n.borrow_mut() = info.clone());
+            // update the quick tile in place
+            let m = ui.get_tiles();
+            if let Some(vm) = m.as_any().downcast_ref::<VecModel<TileData>>() {
+                for i in 0..vm.row_count() {
+                    if let Some(mut t) = vm.row_data(i) {
+                        if t.id == "network" {
+                            let (g, title, sub, act, dim) = net_tile(&info);
+                            t.glyph = g.into();
+                            t.title = title.into();
+                            t.subtitle = sub.into();
+                            t.active = act;
+                            t.dim = dim;
+                            vm.set_row_data(i, t);
+                        }
+                    }
+                }
+            }
+            apply_net_to_ui(&ui, &info, if scan { Some(list) } else { None });
+            if let Some(m) = msg {
+                ui.set_net_msg(m.into());
+            }
+            ui.set_net_busy(false);
+        });
+    });
+}
+
+/// Live Ethernet / network throughput (only sampled while the popup is open).
+struct NetMon {
+    q: isize,
+    recv: isize,
+    sent: isize,
+}
+
+impl NetMon {
+    fn new() -> Option<NetMon> {
+        unsafe {
+            let mut q = 0isize;
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut q) != 0 {
+                return None;
+            }
+            let add = |p: PCWSTR| -> isize {
+                let mut c = 0isize;
+                if PdhAddEnglishCounterW(q, p, 0, &mut c) != 0 {
+                    0
+                } else {
+                    c
+                }
+            };
+            let recv = add(w!("\\Network Interface(*)\\Bytes Received/sec"));
+            let sent = add(w!("\\Network Interface(*)\\Bytes Sent/sec"));
+            let _ = PdhCollectQueryData(q);
+            Some(NetMon { q, recv, sent })
+        }
+    }
+    fn sample(&mut self) -> (f64, f64) {
+        unsafe {
+            let _ = PdhCollectQueryData(self.q);
+        }
+        (pdh_sum(self.recv).unwrap_or(0.0), pdh_sum(self.sent).unwrap_or(0.0))
+    }
+}
+
+// ============================================================ window focus + control from outside
+
+/// Windows only lets the foreground app take focus; borrow its input queue briefly so the
+/// panel really becomes the active window (otherwise typing can go nowhere).
+fn focus_panel() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("latteify-panel")) {
+            let fg = GetForegroundWindow();
+            let cur = GetCurrentThreadId();
+            let fg_thread = if fg == HWND::default() { 0 } else { GetWindowThreadProcessId(fg, None) };
+            let attach = fg_thread != 0 && fg_thread != cur;
+            if attach {
+                let _ = AttachThreadInput(cur, fg_thread, true);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            if attach {
+                let _ = AttachThreadInput(cur, fg_thread, false);
+            }
+        }
+    }
+}
+
+const CMD_EVENTS: [&str; 4] = [
+    "Local\\Latteify.Show",
+    "Local\\Latteify.Hide",
+    "Local\\Latteify.Toggle",
+    "Local\\Latteify.Quit",
+];
+
+fn create_cmd_events() -> Vec<HANDLE> {
+    CMD_EVENTS
+        .iter()
+        .map(|n| unsafe { CreateEventW(None, false, false, PCWSTR(wide(n).as_ptr())).unwrap_or_default() })
+        .collect()
+}
+
+/// A second launch (or a launcher widget) tells the running instance what to do.
+fn signal_cmd(code: u8) {
+    let idx = match code {
+        1 => 0,
+        5 => 1,
+        4 => 3,
+        _ => 2,
+    };
+    unsafe {
+        if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide(CMD_EVENTS[idx]).as_ptr())) {
+            let _ = SetEvent(h);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/// 1 show, 5 hide, 10 toggle, 4 quit. Accepts `--toggle` style flags and `latteify://toggle` links.
+fn parse_cmd(args: &[String]) -> Option<u8> {
+    for a in args {
+        let l = a.to_lowercase();
+        match l.as_str() {
+            "--show" | "--open" => return Some(1),
+            "--hide" | "--close" => return Some(5),
+            "--toggle" => return Some(10),
+            "--quit" | "--exit" => return Some(4),
+            _ => {}
+        }
+        if let Some(rest) = l.strip_prefix("latteify:") {
+            let r = rest.trim_matches('/');
+            return Some(match r {
+                "show" | "open" => 1,
+                "hide" | "close" => 5,
+                "quit" | "exit" => 4,
+                _ => 10,
+            });
+        }
+    }
+    None
+}
+
+/// Registers latteify:// for the current user (no admin needed) so launchers can open it.
+fn register_uri_scheme() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let Ok((k, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes\latteify") {
+        let _ = k.set_value("", &"URL:Latteify");
+        let _ = k.set_value("URL Protocol", &"");
+        if let Ok((c, _)) = k.create_subkey(r"shell\open\command") {
+            let _ = c.set_value("", &format!("\"{}\" \"%1\"", exe.display()));
+        }
+    }
 }
 
 // ============================================================ images
@@ -1253,6 +1826,7 @@ fn dialog_guard<T>(ui: &Sidebar, busy: &Cell<bool>, f: impl FnOnce() -> T) -> T 
     let r = f();
     ui.set_pinned(true);
     busy.set(false);
+    focus_panel();
     r
 }
 
@@ -1274,6 +1848,7 @@ fn plain_tile(id: &str, cfg: &Config) -> Option<TileData> {
         "night" => ("wb_twilight".into(), "Night Light".into(), "Quick tile".into()),
         "dark" => ("dark_mode".into(), "Dark Mode".into(), "Quick tile".into()),
         "game" => ("sports_esports".into(), "Game Mode".into(), "Quick tile".into()),
+        "network" => ("lan".into(), "Network".into(), "Quick tile".into()),
         _ => {
             let l = cfg.launchers.iter().find(|l| l.id == id)?;
             (launcher_icon(l), l.name.clone(), launcher_sub(l))
@@ -1317,6 +1892,11 @@ fn build_tiles(cfg: &Config) -> Vec<TileData> {
             "output" => Some(mk("output", if out_muted { "volume_off" } else { "volume_up" }, "Audio output", if out_muted { "Muted" } else { "Default device" }, !out_muted, false)),
             "night" => Some(mk("night", "wb_twilight", "Night Light", "Open settings", false, false)),
             "dark" => Some(mk("dark", "dark_mode", "Dark Mode", if dark { "Dark" } else { "Light" }, dark, false)),
+            "network" => {
+                let n = NET.with(|n| n.borrow().clone());
+                let (g, t, sub, act, dim) = net_tile(&n);
+                Some(mk("network", &g, &t, &sub, act, dim))
+            }
             "game" => Some(mk("game", "sports_esports", "Game Mode", if cfg.game { "Corner off" } else { "Corner on" }, cfg.game, false)),
             other => cfg
                 .launchers
@@ -1654,6 +2234,7 @@ struct App {
     cal: (i32, u32),
     palette: Palette,
     island: bool,
+    focus_tries: u8,
 }
 type Shared = Rc<RefCell<App>>;
 
@@ -1736,6 +2317,7 @@ fn refresh(ui: &Sidebar, a: &App) {
     ui.set_snd_volume(a.cfg.snd_volume);
     ui.set_snd_notify(a.cfg.snd_notify);
     ui.set_bg_dim(a.cfg.bg_dim);
+    ui.set_bg_blur(a.cfg.bg_blur);
     ui.set_notif_sound_name(
         Path::new(&a.cfg.notif_sound)
             .file_name()
@@ -1902,15 +2484,17 @@ fn run_island(ui: &Sidebar, anim: &Rc<Anim>, w: i32, h: i32, dpi: f32, ms: f32, 
     let a = anim.clone();
     let weak = ui.as_weak();
     let d = (44.0 * dpi) as i32;
-    let pill = 56.0 * dpi;
+    let tab_w = 26.0 * dpi;
+    let tab_h = 64.0 * dpi;
     anim.timer.start(TimerMode::Repeated, Duration::from_millis(15), move || {
         let Some(ui) = weak.upgrade() else { return };
         let t = (a.t0.get().elapsed().as_secs_f32() * 1000.0 / a.dur_ms.get()).min(1.0);
         let p = if a.hide.get() { 1.0 - t } else { t };
-        let ew = ease_out_back((p * 1.2).min(1.0));
-        let eh = ease_out_cubic(((p - 0.1) / 0.9).clamp(0.0, 1.0));
-        let cw = pill + (w as f32 - pill) * ew;
-        let ch = pill + (h as f32 - pill) * eh;
+        // no bounce: the tab widens first, then grows to full height
+        let ew = ease_out_cubic((p * 1.35).min(1.0));
+        let eh = ease_out_cubic(((p - 0.05) / 0.95).clamp(0.0, 1.0));
+        let cw = tab_w + (w as f32 - tab_w) * ew;
+        let ch = tab_h + (h as f32 - tab_h) * eh;
         set_region((w as f32 - cw) as i32, (h as f32 - ch) as i32, w + d, h + 1, d);
         if t >= 1.0 {
             a.timer.stop();
@@ -1934,6 +2518,7 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         a.dwell = 0;
         a.fg_seen = false;
         a.lost = 0;
+        a.focus_tries = 0;
         let island = a.cfg.popup == 1;
         a.island = island;
         a.geo = compute_geo(island);
@@ -1952,10 +2537,13 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
     if app.borrow().cfg.show_notifs {
         request_notifs(ui.as_weak());
     }
+    request_net(ui.as_weak(), false, None);
+    ui.global::<Motion>().set_island(island);
     ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
     ui.window().set_position(PhysicalPosition::new(if island { x } else { off }, y));
     let _ = ui.show();
     style_window(w, h, dpi, island);
+    focus_panel();
     let delay = if island { 160 } else { 40 };
     let weak = ui.as_weak();
     Timer::single_shot(Duration::from_millis(delay), move || {
@@ -1965,9 +2553,10 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
     });
     if island {
         let d = (44.0 * dpi) as i32;
-        let pill = (56.0 * dpi) as i32;
-        set_region(w - pill, h - pill, w + d, h + 1, d); // start as a pill in the corner
-        run_island(ui, anim, w, h, dpi, 460.0 * scale, true);
+        let tab_w = (26.0 * dpi) as i32;
+        let tab_h = (64.0 * dpi) as i32;
+        set_region(w - tab_w, h - tab_h, w + d, h + 1, d); // start as a small tab on the screen edge
+        run_island(ui, anim, w, h, dpi, 420.0 * scale, true);
     } else {
         run_anim(ui, anim, off, x, y, 280.0 * scale, false);
     }
@@ -1996,18 +2585,27 @@ fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
 // ============================================================ main
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = parse_cmd(&args);
+    // Only one Latteify runs; launching it again (or a launcher widget) just sends a command to it.
+    let _single = unsafe { CreateMutexW(None, false, w!("Local\\Latteify.Singleton")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        signal_cmd(cmd.unwrap_or(1));
+        return;
+    }
+    register_uri_scheme();
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if let Err(e) = run() {
+    if let Err(e) = run(cmd) {
         let _ = fs::write(std::env::temp_dir().join("latteify.log"), format!("{e}"));
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
     let (cfg, first_run) = Config::load();
     if first_run {
         cfg.save();
     }
-    let show_now = first_run || std::env::args().any(|a| a == "--show");
+    let show_now = first_run || matches!(cmd, Some(1) | Some(10));
     load_dismissed();
 
     let ui = Sidebar::new()?;
@@ -2043,8 +2641,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(i) = load_img("background.png") {
         ui.set_bg_image(i);
         ui.set_has_bg(true);
+        if let Some(b) = load_img("background_blur.png") {
+            ui.set_bg_blur_image(b);
+        }
     }
     ui.set_bg_dim(cfg.bg_dim);
+    ui.set_bg_blur(cfg.bg_blur);
     apply_palette(&ui, &palette, ui.get_has_bg());
     let island0 = cfg.popup == 1;
     ui.global::<Sfx>().on_click(|| play_click());
@@ -2066,6 +2668,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         cal: (ty, tm),
         palette,
         island: false,
+        focus_tries: 0,
     }));
     let anim = Rc::new(Anim {
         timer: Timer::default(),
@@ -2210,6 +2813,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             apply_sound_flags(&a.cfg);
             let _ = set_notif_sound("");
             let _ = fs::remove_file(data_dir().join("background.png"));
+            let _ = fs::remove_file(data_dir().join("background_blur.png"));
             ui.set_has_bg(false);
             ui.set_has_banner(false);
             ui.set_has_pfp(false);
@@ -2239,6 +2843,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "night" => {
                     open_settings("ms-settings:nightlight");
                     close_panel(&ui, &app, &anim);
+                }
+                "network" => {
+                    ui.set_net_msg("".into());
+                    ui.set_net_open(true);
+                    ui.set_net_busy(true);
+                    request_net(ui.as_weak(), true, None);
                 }
                 other if other.starts_with('L') => {
                     let l = app.borrow().cfg.launchers.iter().find(|l| l.id == other).cloned();
@@ -2563,12 +3173,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // ---- system viewer sampler (only runs while that dock tab is showing)
     let perf: Rc<RefCell<Option<Perf>>> = Rc::new(RefCell::new(None));
+    let netmon: Rc<RefCell<Option<NetMon>>> = Rc::new(RefCell::new(None));
     let sys_timer = Timer::default();
     {
-        let (weak, app, perf) = (ui.as_weak(), app.clone(), perf.clone());
+        let (weak, app, perf, netmon) = (ui.as_weak(), app.clone(), perf.clone(), netmon.clone());
         sys_timer.start(TimerMode::Repeated, Duration::from_millis(1000), move || {
             let Some(ui) = weak.upgrade() else { return };
             let vis = app.try_borrow().map(|a| a.visible).unwrap_or(false);
+            if vis && ui.get_net_open() {
+                let mut m = netmon.borrow_mut();
+                if m.is_none() {
+                    *m = NetMon::new();
+                }
+                if let Some(nm) = m.as_mut() {
+                    let (d, u) = nm.sample();
+                    ui.set_eth_down(fmt_rate(d).into());
+                    ui.set_eth_up(fmt_rate(u).into());
+                }
+            }
             if !vis || ui.get_page() != 0 || ui.get_dock_tab() != 1 {
                 return;
             }
@@ -2644,6 +3266,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(()) => {
                         if let Some(i) = load_img("background.png") {
                             ui.set_bg_image(i);
+                            if let Some(b) = load_img("background_blur.png") {
+                                ui.set_bg_blur_image(b);
+                            }
                             ui.set_has_bg(true);
                             apply_palette(&ui, &app.borrow().palette, true);
                             ui.set_status("Background set".into());
@@ -2659,9 +3284,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_bg_clear(move || {
             let Some(ui) = weak.upgrade() else { return };
             let _ = fs::remove_file(data_dir().join("background.png"));
+            let _ = fs::remove_file(data_dir().join("background_blur.png"));
             ui.set_has_bg(false);
             apply_palette(&ui, &app.borrow().palette, false);
             ui.set_status("Background removed".into());
+        });
+    }
+    {
+        let (weak, app) = (ui.as_weak(), app.clone());
+        ui.on_bg_blur_changed(move |v| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            a.cfg.bg_blur = v.clamp(0.0, 1.0);
+            a.cfg.save();
+            ui.set_bg_blur(a.cfg.bg_blur);
         });
     }
     {
@@ -2728,6 +3364,91 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // ---- network popup actions
+    {
+        let weak = ui.as_weak();
+        ui.on_net_open_settings(move || {
+            let _ = &weak;
+            open_settings("ms-settings:network");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_wifi_toggle(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_net_busy(true);
+            ui.set_net_msg("Switching Wi-Fi...".into());
+            let w2 = ui.as_weak();
+            std::thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let on = wifi_radio_state().unwrap_or(true);
+                let msg = match wifi_radio_set(!on) {
+                    Ok(()) => {
+                        std::thread::sleep(Duration::from_millis(2500));
+                        if on { "Wi-Fi turned off".to_string() } else { "Wi-Fi turned on".to_string() }
+                    }
+                    Err(e) => {
+                        open_settings("ms-settings:network-wifi");
+                        format!("Couldn't switch Wi-Fi from here ({e}). Opened Windows settings instead.")
+                    }
+                };
+                request_net(w2, !on, Some(msg));
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_wifi_connect(move |ssid| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_net_busy(true);
+            ui.set_net_msg(format!("Connecting to {ssid}...").into());
+            let (w2, ssid) = (ui.as_weak(), ssid.to_string());
+            std::thread::spawn(move || {
+                let msg = match wifi_connect(&ssid) {
+                    Ok(()) => {
+                        std::thread::sleep(Duration::from_millis(3000));
+                        format!("Connected to {ssid}")
+                    }
+                    Err(e) => format!("Couldn't connect: {e}"),
+                };
+                request_net(w2, true, Some(msg));
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_wifi_disconnect(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_net_busy(true);
+            let w2 = ui.as_weak();
+            std::thread::spawn(move || {
+                let msg = match wifi_disconnect() {
+                    Ok(()) => {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        "Disconnected".to_string()
+                    }
+                    Err(e) => format!("Couldn't disconnect: {e}"),
+                };
+                request_net(w2, true, Some(msg));
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_wifi_forget(move |ssid| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_net_busy(true);
+            let (w2, ssid) = (ui.as_weak(), ssid.to_string());
+            std::thread::spawn(move || {
+                let msg = match wifi_forget(&ssid) {
+                    Ok(()) => format!("Forgot {ssid}"),
+                    Err(e) => format!("Couldn't forget {ssid}: {e}"),
+                };
+                request_net(w2, true, Some(msg));
+            });
+        });
+    }
+
     // ---- tray icon
     let tray = {
         let a = app.borrow();
@@ -2738,6 +3459,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => (None, None, None),
     };
     let tickn = Cell::new(0u32);
+    let cmd_events = create_cmd_events();
     let last_wpn: Cell<Option<SystemTime>> = Cell::new(None);
 
     // ---- hot corner + click-outside-to-close (one cheap timer)
@@ -2760,6 +3482,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mouse = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8001) != 0;
             let down = mouse(VK_LBUTTON.0 as i32) || mouse(VK_RBUTTON.0 as i32);
 
+            // commands from other programs (Latteify.exe --toggle / latteify://toggle)
+            for (i, h) in cmd_events.iter().enumerate() {
+                if unsafe { WaitForSingleObject(*h, 0) } == WAIT_OBJECT_0 {
+                    if let Ok(mut q) = TRAY_CMDS.lock() {
+                        q.push([1u8, 5, 10, 4][i]);
+                    }
+                }
+            }
+
             // commands from the tray icon / its menu
             let cmds: Vec<u8> = TRAY_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
             if !cmds.is_empty() {
@@ -2774,6 +3505,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         1 => open_panel(&ui, &app, &anim),
+                        5 => close_panel(&ui, &app, &anim),
                         2 => {
                             if let Some(g) = &game_i {
                                 let mut a = app.borrow_mut();
@@ -2819,6 +3551,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if n % 125 == 0 {
+                let vis = app.try_borrow().map(|a| a.visible).unwrap_or(false);
+                if vis {
+                    request_net(ui.as_weak(), false, None);
+                }
+            }
+            if n % 125 == 0 {
                 let want = app
                     .try_borrow()
                     .map(|a| a.visible && a.cfg.show_notifs)
@@ -2858,6 +3596,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         a.lost = 0;
                     } else if a.fg_seen {
                         a.lost = a.lost.saturating_add(1);
+                    } else if a.focus_tries < 6 && n % 3 == 0 {
+                        // the panel never became the active window: try again a few times
+                        a.focus_tries += 1;
+                        focus_panel();
                     }
                     let (gx, gy, gw, gh, _, _) = a.geo;
                     let inside = p.x >= gx && p.x < gx + gw && p.y >= gy && p.y < gy + gh;

@@ -5,12 +5,14 @@ import "../fonts/Gabarito-SemiBold.ttf";
 export struct TileData { id: string, glyph: string, title: string, subtitle: string, active: bool, dim: bool, custom: bool }
 export struct Notif { id: string, app: string, title: string, body: string, time: string }
 export struct Metric { name: string, sub: string, value: string, color: color, wave: image }
+export struct WifiRow { ssid: string, icon: string, sub: string, secured: bool, saved: bool, connected: bool }
 export struct CalCell { day: string, cur: bool, today: bool }
 
 // Flipped by Rust when the panel opens/closes; drives the entrance animations.
 export global Motion {
     in-out property <bool> shown: false;
     in-out property <float> speed: 1.0;
+    in-out property <bool> island: false;
 }
 
 export global Theme {
@@ -77,17 +79,24 @@ global Icons {
         if (n == "monitoring") { return @image-url("../icons/monitoring.svg"); }
         if (n == "movie") { return @image-url("../icons/movie.svg"); }
         if (n == "music_note") { return @image-url("../icons/music_note.svg"); }
+        if (n == "network_wifi") { return @image-url("../icons/network_wifi.svg"); }
+        if (n == "network_wifi_1_bar") { return @image-url("../icons/network_wifi_1_bar.svg"); }
+        if (n == "network_wifi_2_bar") { return @image-url("../icons/network_wifi_2_bar.svg"); }
+        if (n == "network_wifi_3_bar") { return @image-url("../icons/network_wifi_3_bar.svg"); }
         if (n == "notifications") { return @image-url("../icons/notifications.svg"); }
         if (n == "notifications_off") { return @image-url("../icons/notifications_off.svg"); }
+        if (n == "open_in_new") { return @image-url("../icons/open_in_new.svg"); }
         if (n == "palette") { return @image-url("../icons/palette.svg"); }
         if (n == "person") { return @image-url("../icons/person.svg"); }
         if (n == "photo_camera") { return @image-url("../icons/photo_camera.svg"); }
         if (n == "power_settings_new") { return @image-url("../icons/power_settings_new.svg"); }
         if (n == "refresh") { return @image-url("../icons/refresh.svg"); }
         if (n == "rocket_launch") { return @image-url("../icons/rocket_launch.svg"); }
+        if (n == "router") { return @image-url("../icons/router.svg"); }
         if (n == "search") { return @image-url("../icons/search.svg"); }
         if (n == "settings") { return @image-url("../icons/settings.svg"); }
         if (n == "shopping_cart") { return @image-url("../icons/shopping_cart.svg"); }
+        if (n == "signal_wifi_off") { return @image-url("../icons/signal_wifi_off.svg"); }
         if (n == "sports_esports") { return @image-url("../icons/sports_esports.svg"); }
         if (n == "star") { return @image-url("../icons/star.svg"); }
         if (n == "swap_horiz") { return @image-url("../icons/swap_horiz.svg"); }
@@ -395,6 +404,8 @@ component Tile inherits Rectangle {
         height: parent.height;
         y: Motion.shown ? 0px : 14px;
         animate y { duration: 320ms * Motion.speed; delay: root.order * 35ms * Motion.speed; easing: Theme.smooth; }
+        x: Motion.shown ? 0px : (Motion.island ? 34px : 0px);
+        animate x { duration: 360ms * Motion.speed; delay: root.order * 32ms * Motion.speed; easing: Theme.smooth; }
         border-radius: ta.pressed ? 18px : self.height / 2;
         background: root.data.active ? Theme.primary-grad : (root.data.dim ? Theme.container-dim : Theme.container);
         border-width: 1px;
@@ -810,22 +821,28 @@ component Hero inherits Rectangle {
     if !root.editable: VerticalLayout {
         x: 98px;
         y: 124px;
-        width: parent.width - 98px - 4px;
+        width: parent.width - 98px - 108px - 8px;
         height: 44px;
         alignment: center;
         spacing: 3px;
-        Text { text: root.greeting; font-size: 15px; font-weight: 600; color: Theme.text; overflow: elide; }
+        Text {
+            text: root.greeting;
+            font-size: root.greeting.character-count <= 16 ? 15px : (root.greeting.character-count <= 22 ? 12.5px : 11px);
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
         Text { text: root.uptime; font-size: 10px; color: Theme.muted; }
     }
     if !root.editable: HorizontalLayout {
-        x: parent.width - 120px - 10px;
-        y: 10px;
-        width: 120px;
-        height: 36px;
+        x: parent.width - 108px - 2px;
+        y: 130px;
+        width: 108px;
+        height: 32px;
         spacing: 6px;
-        RoundButton { icon: "refresh"; fill: #00000066; fg: white; clicked => { root.refresh(); } }
-        RoundButton { icon: "settings"; fill: #00000066; fg: white; clicked => { root.edit(); } }
-        RoundButton { icon: "power_settings_new"; fill: #b3261ecc; fg: white; clicked => { root.power(); } }
+        RoundButton { width: 32px; height: 32px; icon: "refresh"; clicked => { root.refresh(); } }
+        RoundButton { width: 32px; height: 32px; icon: "settings"; fill: Theme.container-hi; clicked => { root.edit(); } }
+        RoundButton { width: 32px; height: 32px; icon: "power_settings_new"; fill: Theme.danger; fg: white; clicked => { root.power(); } }
     }
 }
 
@@ -865,6 +882,8 @@ export component Sidebar inherits Window {
     in-out property <bool> has-bg;
     in-out property <image> bg-image;
     in-out property <float> bg-dim: 0.55;
+    in-out property <image> bg-blur-image;
+    in-out property <float> bg-blur: 0.6;
     in-out property <int> popup-style: 0;
     in-out property <bool> snd-click: true;
     in-out property <bool> snd-volume: true;
@@ -894,6 +913,23 @@ export component Sidebar inherits Window {
     in-out property <string> lf-target;
     in-out property <string> lf-icon;
     in-out property <string> lf-sub;
+
+    // network popup
+    in-out property <bool> net-open;
+    in property <string> net-icon: "lan";
+    in property <string> net-title: "Network";
+    in property <string> net-sub;
+    in-out property <string> net-msg;
+    in-out property <bool> net-busy;
+    in property <bool> eth-present;
+    in property <string> eth-name;
+    in property <string> eth-speed;
+    in property <string> eth-ip;
+    in property <string> eth-down: "0 KB/s";
+    in property <string> eth-up: "0 KB/s";
+    in property <bool> wifi-present;
+    in property <bool> wifi-on;
+    in property <[WifiRow]> wifi-rows;
 
     // dock
     in-out property <int> dock-tab: 0;
@@ -947,19 +983,26 @@ export component Sidebar inherits Window {
     callback tr-settings-changed();
     callback cal-shift(int);
     callback cal-today();
+    callback wifi-toggle();
+    callback wifi-connect(string);
+    callback wifi-disconnect();
+    callback wifi-forget(string);
+    callback net-open-settings();
     callback theme-pick(int);
     callback theme-qml();
     callback bg-pick();
     callback bg-clear();
     callback bg-dim-changed(float);
+    callback bg-blur-changed(float);
     callback popup-changed(int);
     callback sound-toggled(string);
     callback notif-sound-pick();
     callback notif-sound-clear();
 
+    property <length> net-content-h: (root.eth-present ? 172px : 0px) + 58px + (root.wifi-present && root.wifi-on ? Math.max(root.wifi-rows.length, 1) * 60px : 0px) + 44px;
     property <length> dock-h: root.dock-tab == 0 ? 340px : (root.dock-tab == 1 ? 392px : (root.tr-settings ? 600px : 400px));
 
-    changed dock-tab => { dflick.viewport-y = 0px; }
+    changed dock-tab => { dflick.content-y = 0px; }
     changed page => { root.reset-armed = false; }
 
     function finish-drag() {
@@ -982,6 +1025,13 @@ export component Sidebar inherits Window {
         source: root.bg-image;
         image-fit: cover;
     }
+    if root.has-bg: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.bg-blur-image;
+        image-fit: cover;
+        opacity: root.bg-blur;
+    }
     if root.has-bg: Rectangle {
         width: parent.width;
         height: parent.height;
@@ -992,7 +1042,9 @@ export component Sidebar inherits Window {
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.tr-dd != 0) {
+                if (root.net-open) {
+                    root.net-open = false;
+                } else if (root.tr-dd != 0) {
                     root.tr-dd = 0;
                 } else if (root.lf-open) {
                     root.lf-open = false;
@@ -1061,8 +1113,8 @@ export component Sidebar inherits Window {
                         y: 0;
                         width: parent.width;
                         height: 138px;
-                        viewport-width: self.width;
-                        viewport-height: Math.max(root.notifications.length * 70px, 138px);
+                        content-width: self.width;
+                        content-height: Math.max(root.notifications.length * 70px, 138px);
                         for n[i] in root.notifications: Rectangle {
                             y: i * 70px;
                             width: parent.width;
@@ -1186,13 +1238,13 @@ export component Sidebar inherits Window {
                         y: 10px;
                         width: parent.width - 20px;
                         height: parent.height - 20px;
-                        viewport-width: self.width;
-                        viewport-height: root.dock-h;
+                        content-width: self.width;
+                        content-height: root.dock-h;
 
                         // calendar
                         Rectangle {
                             x: root.dock-tab == 0 ? 0px : (root.dock-tab > 0 ? -40px : 40px);
-                            width: dflick.viewport-width;
+                            width: dflick.content-width;
                             height: 340px;
                             opacity: root.dock-tab == 0 ? 1 : 0;
                             visible: self.opacity > 0.01;
@@ -1222,6 +1274,7 @@ export component Sidebar inherits Window {
                                     property <length> cw: self.width / 7;
                                     for d[i] in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]: Text {
                                         x: i * cal.cw;
+                                        y: 0px;
                                         width: cal.cw;
                                         height: 30px;
                                         horizontal-alignment: center;
@@ -1262,7 +1315,7 @@ export component Sidebar inherits Window {
                         // system
                         Rectangle {
                             x: root.dock-tab == 1 ? 0px : (root.dock-tab > 1 ? -40px : 40px);
-                            width: dflick.viewport-width;
+                            width: dflick.content-width;
                             height: 392px;
                             opacity: root.dock-tab == 1 ? 1 : 0;
                             visible: self.opacity > 0.01;
@@ -1297,7 +1350,7 @@ export component Sidebar inherits Window {
                         // translator
                         Rectangle {
                             x: root.dock-tab == 2 ? 0px : 40px;
-                            width: dflick.viewport-width;
+                            width: dflick.content-width;
                             height: root.tr-settings ? 600px : 400px;
                             opacity: root.dock-tab == 2 ? 1 : 0;
                             visible: self.opacity > 0.01;
@@ -1421,7 +1474,7 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: 22px;
                         background: @linear-gradient(180deg, Theme.container-dim 0%, Theme.container-dim.with-alpha(0) 100%);
-                        opacity: dflick.viewport-y < -2px ? 1 : 0;
+                        opacity: dflick.content-y < -2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
                     Rectangle {
@@ -1429,7 +1482,7 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: 22px;
                         background: @linear-gradient(180deg, Theme.container-dim.with-alpha(0) 0%, Theme.container-dim 100%);
-                        opacity: dflick.viewport-y > -(dflick.viewport-height - dflick.height) + 2px ? 1 : 0;
+                        opacity: dflick.content-y > -(dflick.content-height - dflick.height) + 2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
                 }
@@ -1461,12 +1514,12 @@ export component Sidebar inherits Window {
                     cflick := Flickable {
                         width: parent.width;
                         height: parent.height;
-                        viewport-width: self.width;
-                        viewport-height: 1430px;
+                        content-width: self.width;
+                        content-height: 1474px;
 
                         VerticalLayout {
-                            width: cflick.viewport-width;
-                            height: 1430px;
+                            width: cflick.content-width;
+                            height: 1474px;
                             spacing: 10px;
 
                             Hero {
@@ -1530,7 +1583,7 @@ export component Sidebar inherits Window {
                             }
 
                             Rectangle {
-                                height: 140px;
+                                height: 184px;
                                 border-radius: 22px;
                                 background: Theme.container;
                                 border-width: 1px;
@@ -1545,14 +1598,23 @@ export component Sidebar inherits Window {
                                     Action { text: "Choose image"; clicked => { root.bg-pick(); } }
                                     Action { text: "Remove"; clicked => { root.bg-clear(); } }
                                 }
-                                Text { x: 18px; y: 82px; text: "Dimming"; font-size: 11px; color: Theme.muted; }
-                                Text { x: parent.width - self.width - 18px; y: 82px; text: Math.round(root.bg-dim * 100) + "%"; font-size: 11px; font-weight: 600; color: Theme.primary; }
+                                Text { x: 18px; y: 80px; text: "Dimming"; font-size: 11px; color: Theme.muted; }
+                                Text { x: parent.width - self.width - 18px; y: 80px; text: Math.round(root.bg-dim * 100) + "%"; font-size: 11px; font-weight: 600; color: Theme.primary; }
                                 Slide {
                                     x: 12px;
-                                    y: 102px;
+                                    y: 98px;
                                     width: parent.width - 24px;
                                     value: root.bg-dim;
                                     changed(v) => { root.bg-dim-changed(v); }
+                                }
+                                Text { x: 18px; y: 130px; text: "Blur"; font-size: 11px; color: Theme.muted; }
+                                Text { x: parent.width - self.width - 18px; y: 130px; text: Math.round(root.bg-blur * 100) + "%"; font-size: 11px; font-weight: 600; color: Theme.primary; }
+                                Slide {
+                                    x: 12px;
+                                    y: 148px;
+                                    width: parent.width - 24px;
+                                    value: root.bg-blur;
+                                    changed(v) => { root.bg-blur-changed(v); }
                                 }
                             }
 
@@ -1659,7 +1721,7 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: 22px;
                         background: @linear-gradient(180deg, Theme.bg-top 0%, Theme.bg-top.with-alpha(0) 100%);
-                        opacity: cflick.viewport-y < -2px ? 1 : 0;
+                        opacity: cflick.content-y < -2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
                     Rectangle {
@@ -1667,7 +1729,7 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: 22px;
                         background: @linear-gradient(180deg, Theme.bg-bottom.with-alpha(0) 0%, Theme.bg-bottom 100%);
-                        opacity: cflick.viewport-y > -(cflick.viewport-height - cflick.height) + 2px ? 1 : 0;
+                        opacity: cflick.content-y > -(cflick.content-height - cflick.height) + 2px ? 1 : 0;
                         animate opacity { duration: 150ms; }
                     }
                 }
@@ -1758,13 +1820,13 @@ export component Sidebar inherits Window {
                         y: editor.zone-b-y;
                         width: parent.width;
                         height: parent.height - editor.zone-b-y;
-                        viewport-width: self.width;
-                        viewport-height: Math.max(Math.ceil((root.edit-avail.length + 1) / 2) * 62px, 62px);
+                        content-width: self.width;
+                        content-height: Math.max(Math.ceil((root.edit-avail.length + 1) / 2) * 62px, 62px);
                         interactive: root.drag-id == "";
 
                         for t[i] in root.edit-avail: EditTile {
                             data: t;
-                            oy: avail-flick.y + avail-flick.viewport-y;
+                            oy: avail-flick.y + avail-flick.content-y;
                             width: editor.tw;
                             x: Math.mod(i, 2) * (editor.tw + 8px);
                             y: Math.floor(i / 2) * 62px;
@@ -1975,8 +2037,8 @@ export component Sidebar inherits Window {
                 y: 48px;
                 width: parent.width - 20px;
                 height: parent.height - 60px;
-                viewport-width: self.width;
-                viewport-height: root.tr-langs-from.length * 38px;
+                content-width: self.width;
+                content-height: root.tr-langs-from.length * 38px;
                 for name[i] in root.tr-langs-from: Rectangle {
                     y: i * 38px;
                     width: parent.width;
@@ -2000,8 +2062,8 @@ export component Sidebar inherits Window {
                 y: 48px;
                 width: parent.width - 20px;
                 height: parent.height - 60px;
-                viewport-width: self.width;
-                viewport-height: root.tr-langs-to.length * 38px;
+                content-width: self.width;
+                content-height: root.tr-langs-to.length * 38px;
                 for name[i] in root.tr-langs-to: Rectangle {
                     y: i * 38px;
                     width: parent.width;
@@ -2019,6 +2081,162 @@ export component Sidebar inherits Window {
                     }
                     lb := TouchArea { clicked => { root.tr-pick(false, i); root.tr-dd = 0; } }
                 }
+            }
+        }
+        // ================= network popup (small card) =================
+        if root.net-open: Rectangle {
+            background: #000000aa;
+            TouchArea { clicked => { root.net-open = false; } }
+        }
+        if root.net-open: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            height: Math.min(parent.height - 80px, 560px);
+            border-radius: 28px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            clip: true;
+            TouchArea { }
+
+            Rectangle {
+                x: 16px;
+                y: 14px;
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: Theme.primary-grad;
+                Icon { x: 10px; y: 10px; width: 20px; height: 20px; name: root.net-icon; tint: Theme.on-primary; }
+            }
+            Text { x: 66px; y: 15px; text: root.net-title; font-size: 16px; font-weight: 600; color: Theme.text; }
+            Text { x: 66px; y: 36px; width: parent.width - 66px - 64px; text: root.net-sub; font-size: 10px; color: Theme.muted; overflow: elide; }
+            RoundButton { x: parent.width - 52px; y: 16px; icon: "close"; clicked => { root.net-open = false; } }
+
+            netflick := Flickable {
+                x: 12px;
+                y: 66px;
+                width: parent.width - 24px;
+                height: parent.height - 66px - 62px;
+                content-width: self.width;
+                content-height: root.net-content-h;
+
+                VerticalLayout {
+                    width: netflick.content-width;
+                    spacing: 10px;
+
+                    // ---- Ethernet details ----
+                    if root.eth-present: Rectangle {
+                        height: 162px;
+                        border-radius: 22px;
+                        background: Theme.container;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
+                        Icon { x: 16px; y: 14px; width: 20px; height: 20px; name: "lan"; tint: Theme.primary; }
+                        Text { x: 44px; y: 14px; text: "Ethernet"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                        Text { x: parent.width - self.width - 16px; y: 16px; text: "Connected"; font-size: 10px; font-weight: 600; color: Theme.primary; }
+                        Text { x: 16px; y: 50px; text: "Adapter"; font-size: 11px; color: Theme.muted; }
+                        Text { x: 90px; y: 50px; width: parent.width - 106px; horizontal-alignment: right; text: root.eth-name; font-size: 11px; color: Theme.text; overflow: elide; }
+                        Text { x: 16px; y: 77px; text: "Link speed"; font-size: 11px; color: Theme.muted; }
+                        Text { x: 90px; y: 77px; width: parent.width - 106px; horizontal-alignment: right; text: root.eth-speed; font-size: 11px; color: Theme.text; }
+                        Text { x: 16px; y: 104px; text: "IP address"; font-size: 11px; color: Theme.muted; }
+                        Text { x: 90px; y: 104px; width: parent.width - 106px; horizontal-alignment: right; text: root.eth-ip; font-size: 11px; color: Theme.text; }
+                        Text { x: 16px; y: 131px; text: "Traffic"; font-size: 11px; color: Theme.muted; }
+                        Text { x: 90px; y: 131px; width: parent.width - 106px; horizontal-alignment: right; text: "Down " + root.eth-down + "   Up " + root.eth-up; font-size: 11px; font-weight: 600; color: Theme.primary; }
+                    }
+
+                    // ---- Wi-Fi header (+ on/off) ----
+                    Rectangle {
+                        height: 48px;
+                        border-radius: 24px;
+                        background: Theme.container;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
+                        Icon { x: 16px; y: 14px; width: 20px; height: 20px; name: root.wifi-present && root.wifi-on ? "network_wifi" : "wifi_off"; tint: Theme.primary; }
+                        Text { x: 46px; height: parent.height; vertical-alignment: center; text: root.wifi-present ? "Wi-Fi" : "No Wi-Fi adapter found"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                        if root.wifi-present: Switch {
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            on: root.wifi-on;
+                            toggled => { root.wifi-toggle(); }
+                        }
+                    }
+
+                    // ---- saved / nearby networks ----
+                    if root.wifi-present && root.wifi-on && root.wifi-rows.length == 0: Text {
+                        height: 40px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        text: root.net-busy ? "Scanning..." : "No networks found";
+                        font-size: 11px;
+                        color: Theme.muted;
+                    }
+                    for w[i] in root.wifi-rows: Rectangle {
+                        height: 52px;
+                        border-radius: 22px;
+                        background: w.connected ? Theme.primary-grad : Theme.container;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
+                        Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            border-radius: parent.border-radius;
+                            background: #ffffff12;
+                            opacity: ra.has-hover ? 1 : 0;
+                            animate opacity { duration: 140ms; }
+                        }
+                        Icon { x: 16px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; name: w.icon; tint: w.connected ? Theme.on-primary : Theme.text; }
+                        Text { x: 48px; y: 9px; width: parent.width - 48px - 100px; text: w.ssid; font-size: 12px; font-weight: 600; color: w.connected ? Theme.on-primary : Theme.text; overflow: elide; }
+                        Text { x: 48px; y: 28px; width: parent.width - 48px - 100px; text: w.sub; font-size: 10px; color: w.connected ? #561f0fcc : Theme.muted; overflow: elide; }
+                        ra := TouchArea {
+                            clicked => {
+                                Sfx.click();
+                                if (w.saved && !w.connected) {
+                                    root.wifi-connect(w.ssid);
+                                } else if (!w.saved) {
+                                    root.net-msg = "Not saved yet. Connect to it once from Windows settings, then it shows up here as Saved.";
+                                }
+                            }
+                        }
+                        if w.secured && !w.connected: Icon { x: parent.width - self.width - 14px; y: (parent.height - self.height) / 2; width: 14px; height: 14px; name: "lock"; tint: Theme.muted; }
+                        if w.connected: Rectangle {
+                            x: parent.width - self.width - 10px;
+                            y: 9px;
+                            width: 90px;
+                            height: 34px;
+                            border-radius: dc.pressed ? 10px : 17px;
+                            background: #00000030;
+                            Text { text: "Disconnect"; font-size: 10px; font-weight: 600; color: Theme.on-primary; horizontal-alignment: center; vertical-alignment: center; }
+                            dc := TouchArea { clicked => { Sfx.click(); root.wifi-disconnect(); } }
+                        }
+                        if w.saved && !w.connected: RoundButton {
+                            x: parent.width - self.width - 10px;
+                            y: 8px;
+                            width: 36px;
+                            height: 36px;
+                            icon: "delete";
+                            fill: Theme.container-hi;
+                            clicked => { root.wifi-forget(w.ssid); }
+                        }
+                    }
+
+                    Text {
+                        height: 40px;
+                        wrap: word-wrap;
+                        text: root.net-msg;
+                        font-size: 10px;
+                        color: Theme.primary;
+                    }
+                }
+            }
+
+            Action {
+                x: 16px;
+                y: parent.height - 52px;
+                width: parent.width - 32px;
+                height: 38px;
+                text: "Open Windows network settings";
+                clicked => { root.net-open-settings(); }
             }
         }
     }
