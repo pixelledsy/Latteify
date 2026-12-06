@@ -6,6 +6,7 @@ export struct TileData { id: string, glyph: string, title: string, subtitle: str
 export struct Notif { id: string, app: string, title: string, body: string, time: string }
 export struct Metric { name: string, sub: string, value: string, color: color, wave: image }
 export struct WifiRow { ssid: string, icon: string, sub: string, secured: bool, saved: bool, connected: bool }
+export struct WallItem { path: string, name: string, thumb: image, current: bool }
 export struct CalCell { day: string, cur: bool, today: bool }
 
 // Flipped by Rust when the panel opens/closes; drives the entrance animations.
@@ -367,9 +368,10 @@ component Slide inherits Rectangle {
 component PageFrame inherits Rectangle {
     in property <int> index;
     in property <int> current;
-    x: root.current == root.index ? 0px : (root.current > root.index ? -50px : 60px);
-    opacity: root.current == root.index ? 1 : 0;
-    visible: self.opacity > 0.01;
+    in property <bool> slide-left;
+    x: root.current == root.index ? 0px : (root.slide-left ? -root.width : (root.current > root.index ? -50px : 60px));
+    opacity: (root.current == root.index || root.slide-left) ? 1 : 0;
+    visible: root.slide-left ? root.x > -root.width + 1px : self.opacity > 0.01;
     animate x { duration: 300ms * Motion.speed; easing: Theme.smooth; }
     animate opacity { duration: 220ms * Motion.speed; }
     @children
@@ -931,6 +933,13 @@ export component Sidebar inherits Window {
     in property <bool> wifi-on;
     in property <[WifiRow]> wifi-rows;
 
+    // wallpaper gallery
+    in property <[WallItem]> walls;
+    in-out property <string> wall-dir;
+    in property <bool> wall-busy;
+    in property <int> wall-count;
+    in-out property <string> wall-msg;
+
     // dock
     in-out property <int> dock-tab: 0;
     in property <[Metric]> metrics;
@@ -983,6 +992,8 @@ export component Sidebar inherits Window {
     callback tr-settings-changed();
     callback cal-shift(int);
     callback cal-today();
+    callback wall-set(string);
+    callback wall-pick-dir();
     callback wifi-toggle();
     callback wifi-connect(string);
     callback wifi-disconnect();
@@ -1515,11 +1526,11 @@ export component Sidebar inherits Window {
                         width: parent.width;
                         height: parent.height;
                         content-width: self.width;
-                        content-height: 1474px;
+                        content-height: 1568px;
 
                         VerticalLayout {
                             width: cflick.content-width;
-                            height: 1474px;
+                            height: 1568px;
                             spacing: 10px;
 
                             Hero {
@@ -1662,6 +1673,24 @@ export component Sidebar inherits Window {
 
                             Text { text: "General"; font-size: 11px; font-weight: 500; color: Theme.muted; height: 14px; }
                             SwitchRow { text: "Start with Windows"; on: root.autostart; toggled => { root.autostart-toggled(); } }
+
+                            Rectangle {
+                                height: 84px;
+                                border-radius: 22px;
+                                background: Theme.container;
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                Text { x: 18px; y: 10px; text: "Wallpaper folder"; font-size: 12px; font-weight: 500; color: Theme.text; }
+                                Text { x: 18px; y: 28px; width: parent.width - 36px; text: root.wall-dir == "" ? "Not set (subfolders are included)" : root.wall-dir; font-size: 10px; color: Theme.muted; overflow: elide; }
+                                Action {
+                                    x: 14px;
+                                    y: 44px;
+                                    width: parent.width - 28px;
+                                    height: 34px;
+                                    text: "Choose folder";
+                                    clicked => { root.wall-pick-dir(); }
+                                }
+                            }
 
                             Rectangle {
                                 height: 64px;
@@ -2004,6 +2033,119 @@ export component Sidebar inherits Window {
                             clicked => { root.launcher-delete(root.lf-id); }
                         }
                         Action { text: "Cancel"; clicked => { root.lf-open = false; } }
+                    }
+                }
+            }
+        }
+
+        // ================= 3: WALLPAPERS (slides in from the left) =================
+        PageFrame {
+            index: 3;
+            current: root.page;
+            slide-left: true;
+            width: parent.width;
+            height: parent.height;
+            Rectangle { background: Theme.surface; }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 10px;
+                    RoundButton { icon: "arrow_back"; clicked => { root.page = 0; } }
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: "Wallpapers";
+                        font-size: 17px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    RoundButton { icon: "folder"; clicked => { root.wall-pick-dir(); } }
+                }
+                Text {
+                    height: 14px;
+                    text: root.wall-busy ? "Loading " + root.walls.length + " of " + root.wall-count + "..." : (root.wall-msg != "" ? root.wall-msg : (root.wall-dir == "" ? "No folder chosen yet" : root.wall-count + " images"));
+                    font-size: 10px;
+                    color: root.wall-msg != "" ? Theme.primary : Theme.muted;
+                    overflow: elide;
+                }
+
+                if root.wall-dir == "": Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        Icon { width: 40px; height: 40px; name: "wallpaper"; tint: Theme.primary; }
+                        Text { text: "Pick the folder that holds your wallpapers"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; }
+                        Action { text: "Choose wallpaper folder"; fill: Theme.primary-grad; fg: Theme.on-primary; clicked => { root.wall-pick-dir(); } }
+                    }
+                }
+
+                if root.wall-dir != "": Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    wflick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: Math.ceil(root.walls.length / 2) * 108px + 12px;
+
+                        for w[i] in root.walls: Rectangle {
+                            x: Math.mod(i, 2) * (parent.width / 2);
+                            y: Math.floor(i / 2) * 108px;
+                            width: parent.width / 2;
+                            height: 108px;
+                            Rectangle {
+                                x: 4px;
+                                y: 4px;
+                                width: parent.width - 8px;
+                                height: parent.height - 8px;
+                                border-radius: wa.pressed ? 18px : 14px;
+                                background: Theme.container;
+                                border-width: w.current ? 3px : 1px;
+                                border-color: w.current ? Theme.primary : Theme.stroke;
+                                animate border-radius { duration: 150ms; easing: Theme.smooth; }
+                                Image { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; source: w.thumb; image-fit: fill; }
+                                Rectangle {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    border-radius: parent.border-radius;
+                                    background: #ffffff18;
+                                    opacity: wa.has-hover ? 1 : 0;
+                                    animate opacity { duration: 150ms; }
+                                }
+                                if w.current: Rectangle {
+                                    x: parent.width - self.width - 8px;
+                                    y: 8px;
+                                    width: 22px;
+                                    height: 22px;
+                                    border-radius: 11px;
+                                    background: Theme.primary-grad;
+                                    Icon { x: 3px; y: 3px; width: 16px; height: 16px; name: "check"; tint: Theme.on-primary; }
+                                }
+                            }
+                            wa := TouchArea { clicked => { Sfx.click(); root.wall-set(w.path); } }
+                        }
+                    }
+                    Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 18px;
+                        background: @linear-gradient(180deg, Theme.surface 0%, Theme.surface.with-alpha(0) 100%);
+                        opacity: wflick.content-y < -2px ? 1 : 0;
+                        animate opacity { duration: 150ms; }
+                    }
+                    Rectangle {
+                        y: parent.height - 18px;
+                        width: parent.width;
+                        height: 18px;
+                        background: @linear-gradient(180deg, Theme.surface.with-alpha(0) 0%, Theme.surface 100%);
+                        opacity: wflick.content-y > -(wflick.content-height - wflick.height) + 2px ? 1 : 0;
+                        animate opacity { duration: 150ms; }
                     }
                 }
             }

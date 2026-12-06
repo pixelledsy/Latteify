@@ -1,6 +1,6 @@
 [package]
 name = "latteify"
-version = "0.7.0"
+version = "0.8.0"
 description = "Latteify quick-settings panel"
 edition = "2021"
 

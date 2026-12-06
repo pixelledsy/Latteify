@@ -7,14 +7,15 @@ use slint::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashSet, VecDeque},
+    collections::{hash_map::DefaultHasher, HashSet, VecDeque},
+    hash::{Hash, Hasher},
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU32, AtomicU8, Ordering},
         Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -50,13 +51,13 @@ use windows::{
             },
             SystemInformation::{GetLocalTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
-                AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
+                CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
                 SetProcessWorkingSetSize, WaitForSingleObject, EVENT_MODIFY_STATE,
             },
         },
         UI::{
             HiDpi::GetDpiForSystem,
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{AttachThreadInput, GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
                 DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, ShellExecuteW,
                 QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -88,6 +89,8 @@ static TRAY_RGBA: &[u8] = include_bytes!("../assets/tray32.rgba");
 /// bit0 = click sound, bit1 = volume sound, bit2 = notification sound
 static SND_ON: AtomicU8 = AtomicU8::new(0b111);
 /// A custom notification .wav chosen by the user (leaked once so PlaySound can read it from memory).
+/// Bumped every time the gallery reloads, so older background scans stop quietly.
+static WALL_GEN: AtomicU32 = AtomicU32::new(0);
 static NOTIF_CUSTOM: Mutex<Option<&'static [u8]>> = Mutex::new(None);
 
 thread_local! {
@@ -99,7 +102,7 @@ thread_local! {
 
 // ============================================================ constants
 
-const BUILTIN: [&str; 7] = ["bluetooth", "mic", "output", "night", "dark", "game", "network"];
+const BUILTIN: [&str; 8] = ["bluetooth", "mic", "output", "night", "dark", "game", "network", "wallpaper"];
 const MAX_TILES: usize = 8;
 
 // First 14 keep the old order so saved language choices stay valid.
@@ -176,6 +179,7 @@ struct Config {
     qml_path: String,
     bg_dim: f32,
     bg_blur: f32,
+    wall_dir: String,
     snd_click: bool,
     snd_volume: bool,
     snd_notify: bool,
@@ -224,6 +228,7 @@ impl Config {
             qml_path: String::new(),
             bg_dim: 0.55,
             bg_blur: 0.6,
+            wall_dir: String::new(),
             snd_click: true,
             snd_volume: true,
             snd_notify: true,
@@ -272,6 +277,7 @@ impl Config {
                 "popup" => c.popup = v.parse::<i32>().unwrap_or(0).clamp(0, 1),
                 "theme" => c.theme = v.parse::<i32>().unwrap_or(0).clamp(0, 3),
                 "qml_path" => c.qml_path = v.to_string(),
+                "wall_dir" => c.wall_dir = v.to_string(),
                 "bg_blur" => c.bg_blur = v.parse::<f32>().unwrap_or(0.6).clamp(0.0, 1.0),
                 "bg_dim" => c.bg_dim = v.parse::<f32>().unwrap_or(0.55).clamp(0.0, 0.95),
                 "snd_click" => c.snd_click = v == "1",
@@ -315,6 +321,7 @@ impl Config {
         s.push_str(&format!("dock={}\ncorner_ms={}\nanim={}\n", self.dock_tab, self.corner_ms, self.anim));
         s.push_str(&format!("popup={}\ntheme={}\nqml_path={}\nbg_dim={}\n", self.popup, self.theme, clean(&self.qml_path), self.bg_dim));
         s.push_str(&format!("bg_blur={}\n", self.bg_blur));
+        s.push_str(&format!("wall_dir={}\n", clean(&self.wall_dir)));
         s.push_str(&format!(
             "snd_click={}\nsnd_volume={}\nsnd_notify={}\nnotif_sound={}\n",
             self.snd_click as u8,
@@ -1212,6 +1219,155 @@ fn wave_image(hist: &VecDeque<f32>, c: [u8; 3]) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&buf, W as u32, H as u32))
 }
 
+// ============================================================ wallpaper gallery
+
+fn list_images(dir: &Path, out: &mut Vec<PathBuf>, depth: u8) {
+    if depth > 6 || out.len() >= 600 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            list_images(&p, out, depth + 1);
+        } else if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+            if ["png", "jpg", "jpeg", "webp"].contains(&ext.to_lowercase().as_str()) {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Small rounded thumbnail, cached on disk so the next opening is instant.
+fn make_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let meta = fs::metadata(path).ok()?;
+    let mut h = DefaultHasher::new();
+    path.hash(&mut h);
+    meta.len().hash(&mut h);
+    meta.modified().ok().hash(&mut h);
+    let cache = data_dir().join("thumbs");
+    let _ = fs::create_dir_all(&cache);
+    let file = cache.join(format!("{:016x}.png", h.finish()));
+    if let Ok(img) = image::open(&file) {
+        let r = img.to_rgba8();
+        return Some((r.width(), r.height(), r.into_raw()));
+    }
+    let img = image::open(path).ok()?;
+    let t = img.thumbnail(260, 146);
+    let mut out = t.resize_to_fill(260, 146, FilterType::Triangle).to_rgba8();
+    round_corners(&mut out, 20.0);
+    let _ = out.save(&file);
+    Some((out.width(), out.height(), out.into_raw()))
+}
+
+fn current_wallpaper() -> String {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Control Panel\Desktop")
+        .and_then(|k| k.get_value::<String, _>("WallPaper"))
+        .unwrap_or_default()
+}
+
+/// Sets the wallpaper in "Fill" mode.
+fn set_wallpaper(path: &str) -> Result<(), String> {
+    if let Ok((k, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Control Panel\Desktop") {
+        let _ = k.set_value("WallpaperStyle", &"10");
+        let _ = k.set_value("TileWallpaper", &"0");
+    }
+    let w = wide(path);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(w.as_ptr() as *mut c_void),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn clear_walls(ui: &Sidebar) {
+    WALL_GEN.fetch_add(1, Ordering::Relaxed);
+    let m = ui.get_walls();
+    if let Some(vm) = m.as_any().downcast_ref::<VecModel<WallItem>>() {
+        vm.set_vec(vec![]);
+    }
+}
+
+type ThumbBatch = Vec<(String, u32, u32, Vec<u8>)>;
+
+fn push_walls(weak: slint::Weak<Sidebar>, batch: ThumbBatch, current: String, gen: u32) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if WALL_GEN.load(Ordering::Relaxed) != gen {
+            return;
+        }
+        let Some(ui) = weak.upgrade() else { return };
+        let m = ui.get_walls();
+        if let Some(vm) = m.as_any().downcast_ref::<VecModel<WallItem>>() {
+            for (path, w, h, px) in batch {
+                let img = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h));
+                let name = Path::new(&path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let cur = path.eq_ignore_ascii_case(&current);
+                vm.push(WallItem { path: path.into(), name: name.into(), thumb: img, current: cur });
+            }
+        }
+    });
+}
+
+/// Scans the folder (subfolders included) and fills the gallery progressively.
+fn request_walls(weak: slint::Weak<Sidebar>, dir: String) {
+    let gen = WALL_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                let m = ui.get_walls();
+                if let Some(vm) = m.as_any().downcast_ref::<VecModel<WallItem>>() {
+                    vm.set_vec(vec![]);
+                }
+                ui.set_wall_busy(true);
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        let mut files = Vec::new();
+        list_images(Path::new(&dir), &mut files, 0);
+        files.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        files.truncate(150);
+        let total = files.len();
+        let current = current_wallpaper();
+        {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_wall_count(total as i32);
+                }
+            });
+        }
+        let mut batch: ThumbBatch = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            if WALL_GEN.load(Ordering::Relaxed) != gen {
+                return; // a newer scan replaced this one
+            }
+            if let Some((w, h, px)) = make_thumb(f) {
+                batch.push((f.to_string_lossy().to_string(), w, h, px));
+            }
+            if batch.len() >= 6 || i + 1 == total {
+                push_walls(weak.clone(), std::mem::take(&mut batch), current.clone(), gen);
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if WALL_GEN.load(Ordering::Relaxed) == gen {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_wall_busy(false);
+                }
+            }
+        });
+    });
+}
+
 // ============================================================ network (Ethernet + Wi-Fi)
 
 #[derive(Clone, Default)]
@@ -1849,6 +2005,7 @@ fn plain_tile(id: &str, cfg: &Config) -> Option<TileData> {
         "dark" => ("dark_mode".into(), "Dark Mode".into(), "Quick tile".into()),
         "game" => ("sports_esports".into(), "Game Mode".into(), "Quick tile".into()),
         "network" => ("lan".into(), "Network".into(), "Quick tile".into()),
+        "wallpaper" => ("wallpaper".into(), "Wallpaper".into(), "Quick tile".into()),
         _ => {
             let l = cfg.launchers.iter().find(|l| l.id == id)?;
             (launcher_icon(l), l.name.clone(), launcher_sub(l))
@@ -1892,6 +2049,14 @@ fn build_tiles(cfg: &Config) -> Vec<TileData> {
             "output" => Some(mk("output", if out_muted { "volume_off" } else { "volume_up" }, "Audio output", if out_muted { "Muted" } else { "Default device" }, !out_muted, false)),
             "night" => Some(mk("night", "wb_twilight", "Night Light", "Open settings", false, false)),
             "dark" => Some(mk("dark", "dark_mode", "Dark Mode", if dark { "Dark" } else { "Light" }, dark, false)),
+            "wallpaper" => Some(mk(
+                "wallpaper",
+                "wallpaper",
+                "Wallpaper",
+                if cfg.wall_dir.is_empty() { "Choose a folder" } else { "Open gallery" },
+                false,
+                false,
+            )),
             "network" => {
                 let n = NET.with(|n| n.borrow().clone());
                 let (g, t, sub, act, dim) = net_tile(&n);
@@ -2318,6 +2483,7 @@ fn refresh(ui: &Sidebar, a: &App) {
     ui.set_snd_notify(a.cfg.snd_notify);
     ui.set_bg_dim(a.cfg.bg_dim);
     ui.set_bg_blur(a.cfg.bg_blur);
+    ui.set_wall_dir(a.cfg.wall_dir.clone().into());
     ui.set_notif_sound_name(
         Path::new(&a.cfg.notif_sound)
             .file_name()
@@ -2574,6 +2740,7 @@ fn close_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         (a.geo.1, a.geo.4, a.cfg.anim_scale(), a.island, a.geo.2, a.geo.3, a.geo.5)
     };
     ui.global::<Motion>().set_shown(false);
+    clear_walls(ui); // thumbnails are not kept in memory while the panel is hidden
     if island {
         run_island(ui, anim, w, h, dpi, 260.0 * scale, false);
     } else {
@@ -2618,6 +2785,7 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_edit_active(ModelRc::from(edit_active.clone()));
     ui.set_edit_avail(ModelRc::from(edit_avail.clone()));
     ui.set_notifications(ModelRc::from(notifs.clone()));
+    ui.set_walls(ModelRc::new(VecModel::<WallItem>::default()));
 
     let names_to: Vec<SharedString> = LANGS.iter().map(|l| SharedString::from(l.0)).collect();
     let mut names_from: Vec<SharedString> = vec![SharedString::from("Auto-detect")];
@@ -2843,6 +3011,15 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
                 "night" => {
                     open_settings("ms-settings:nightlight");
                     close_panel(&ui, &app, &anim);
+                }
+                "wallpaper" => {
+                    let dir = app.borrow().cfg.wall_dir.clone();
+                    ui.set_wall_dir(dir.clone().into());
+                    ui.set_wall_msg("".into());
+                    ui.set_page(3);
+                    if !dir.is_empty() {
+                        request_walls(ui.as_weak(), dir);
+                    }
                 }
                 "network" => {
                     ui.set_net_msg("".into());
@@ -3361,6 +3538,57 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
             a.cfg.save();
             ui.set_notif_sound_name("".into());
             play_notify(); // preview
+        });
+    }
+
+    // ---- wallpaper gallery
+    {
+        let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
+        ui.on_wall_pick_dir(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let picked = dialog_guard(&ui, &busy, || rfd::FileDialog::new().pick_folder());
+            let Some(dir) = picked else { return };
+            let ds = dir.to_string_lossy().to_string();
+            {
+                let mut a = app.borrow_mut();
+                a.cfg.wall_dir = ds.clone();
+                a.cfg.save();
+            }
+            ui.set_wall_dir(ds.clone().into());
+            ui.set_wall_msg("".into());
+            request_walls(ui.as_weak(), ds);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_wall_set(move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_wall_msg("Applying...".into());
+            let (w2, path) = (ui.as_weak(), path.to_string());
+            std::thread::spawn(move || {
+                let res = set_wallpaper(&path);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = w2.upgrade() else { return };
+                    match res {
+                        Ok(()) => {
+                            ui.set_wall_msg("Wallpaper changed".into());
+                            let m = ui.get_walls();
+                            if let Some(vm) = m.as_any().downcast_ref::<VecModel<WallItem>>() {
+                                for i in 0..vm.row_count() {
+                                    if let Some(mut it) = vm.row_data(i) {
+                                        let now = it.path.as_str().eq_ignore_ascii_case(&path);
+                                        if it.current != now {
+                                            it.current = now;
+                                            vm.set_row_data(i, it);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => ui.set_wall_msg(format!("Couldn't change it: {e}").into()),
+                    }
+                });
+            });
         });
     }
 
