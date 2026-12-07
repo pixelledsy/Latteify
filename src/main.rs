@@ -2439,6 +2439,7 @@ struct App {
     palette: Palette,
     island: bool,
     focus_tries: u8,
+    slint_active: Option<bool>,
 }
 type Shared = Rc<RefCell<App>>;
 
@@ -2724,6 +2725,7 @@ fn open_panel(ui: &Sidebar, app: &Shared, anim: &Rc<Anim>) {
         a.fg_seen = false;
         a.lost = 0;
         a.focus_tries = 0;
+        a.slint_active = None;
         let island = a.cfg.popup == 1;
         a.island = island;
         a.geo = compute_geo(island);
@@ -2876,6 +2878,7 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
         palette,
         island: false,
         focus_tries: 0,
+        slint_active: None,
     }));
     let anim = Rc::new(Anim {
         timer: Timer::default(),
@@ -3826,6 +3829,7 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
                     request_notifs(ui.as_weak());
                 }
             }
+            let mut sync_active: Option<bool> = None;
             let act = {
                 let Ok(mut a) = app.try_borrow_mut() else { return };
                 if !a.visible {
@@ -3852,7 +3856,12 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
                         strip_frame(h);
                     }
                     let fg = unsafe { GetForegroundWindow() };
-                    if ours.map(|h| h == fg).unwrap_or(false) {
+                    let is_fg = ours.map(|h| h == fg).unwrap_or(false);
+                    if a.slint_active != Some(is_fg) {
+                        a.slint_active = Some(is_fg);
+                        sync_active = Some(is_fg);
+                    }
+                    if is_fg {
                         a.fg_seen = true;
                         a.lost = 0;
                     } else if a.fg_seen {
@@ -3872,6 +3881,10 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             };
+            // tell Slint whether the panel really is the active window, so text boxes accept typing
+            if let Some(v) = sync_active {
+                ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(v));
+            }
             match act {
                 Act::Open => open_panel(&ui, &app, &anim),
                 Act::Close => close_panel(&ui, &app, &anim),
