@@ -51,13 +51,13 @@ use windows::{
             },
             SystemInformation::{GetLocalTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
-                CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
+                AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
                 SetProcessWorkingSetSize, WaitForSingleObject, EVENT_MODIFY_STATE,
             },
         },
         UI::{
             HiDpi::GetDpiForSystem,
-            Input::KeyboardAndMouse::{AttachThreadInput, GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
                 DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, ShellExecuteW,
                 QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
