@@ -51,13 +51,13 @@ use windows::{
             },
             SystemInformation::{GetLocalTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
-                AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
+                CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenEventW, SetEvent,
                 SetProcessWorkingSetSize, WaitForSingleObject, EVENT_MODIFY_STATE,
             },
         },
         UI::{
             HiDpi::GetDpiForSystem,
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{AttachThreadInput, GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
                 DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, ShellExecuteW,
                 QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -1986,12 +1986,51 @@ fn dialog_guard<T>(ui: &Sidebar, busy: &Cell<bool>, f: impl FnOnce() -> T) -> T 
     r
 }
 
+/// Folder a file dialog should open in. Starting somewhere ordinary (last used folder, else Pictures)
+/// avoids Windows' slow "Home / Quick access" view, which stays blank for a second or two.
+fn start_dir() -> PathBuf {
+    if let Ok(t) = fs::read_to_string(data_dir().join("lastdir.txt")) {
+        let p = PathBuf::from(t.trim());
+        if p.is_dir() {
+            return p;
+        }
+    }
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
+    let pics = home.join("Pictures");
+    if pics.is_dir() {
+        pics
+    } else {
+        home
+    }
+}
+
+fn remember_dir(p: &Path) {
+    let d = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+    let _ = fs::write(data_dir().join("lastdir.txt"), d.to_string_lossy().as_bytes());
+}
+
+fn dlg() -> rfd::FileDialog {
+    rfd::FileDialog::new().set_directory(start_dir())
+}
+
+fn dlg_file(name: &str, exts: &[&str]) -> Option<PathBuf> {
+    let r = dlg().add_filter(name, exts).pick_file();
+    if let Some(p) = &r {
+        remember_dir(p);
+    }
+    r
+}
+
+fn dlg_folder() -> Option<PathBuf> {
+    let r = dlg().pick_folder();
+    if let Some(p) = &r {
+        remember_dir(p);
+    }
+    r
+}
+
 fn pick_image(ui: &Sidebar, busy: &Cell<bool>) -> Option<PathBuf> {
-    dialog_guard(ui, busy, || {
-        rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-            .pick_file()
-    })
+    dialog_guard(ui, busy, || dlg_file("Images", &["png", "jpg", "jpeg", "webp"]))
 }
 
 // ============================================================ tiles
@@ -3181,11 +3220,9 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             let picked = dialog_guard(&ui, &busy, || {
                 if kind == 1 {
-                    rfd::FileDialog::new().pick_folder()
+                    dlg_folder()
                 } else {
-                    rfd::FileDialog::new()
-                        .add_filter("Apps and shortcuts", &["exe", "lnk", "bat", "cmd"])
-                        .pick_file()
+                    dlg_file("Apps and shortcuts", &["exe", "lnk", "bat", "cmd"])
                 }
             });
             if let Some(p) = picked {
@@ -3414,9 +3451,7 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
         let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
         ui.on_theme_qml(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let picked = dialog_guard(&ui, &busy, || {
-                rfd::FileDialog::new().add_filter("QML theme", &["qml"]).pick_file()
-            });
+            let picked = dialog_guard(&ui, &busy, || dlg_file("QML theme", &["qml"]));
             let Some(path) = picked else { return };
             match fs::read_to_string(&path).ok().and_then(|t| palette_from_qml(&t)) {
                 Some(p) => {
@@ -3509,9 +3544,7 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
         let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
         ui.on_notif_sound_pick(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let picked = dialog_guard(&ui, &busy, || {
-                rfd::FileDialog::new().add_filter("WAV sound", &["wav"]).pick_file()
-            });
+            let picked = dialog_guard(&ui, &busy, || dlg_file("WAV sound", &["wav"]));
             let Some(path) = picked else { return };
             let ps = path.to_string_lossy().to_string();
             match set_notif_sound(&ps) {
@@ -3546,7 +3579,7 @@ fn run(cmd: Option<u8>) -> Result<(), Box<dyn std::error::Error>> {
         let (weak, app, busy) = (ui.as_weak(), app.clone(), busy.clone());
         ui.on_wall_pick_dir(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let picked = dialog_guard(&ui, &busy, || rfd::FileDialog::new().pick_folder());
+            let picked = dialog_guard(&ui, &busy, dlg_folder);
             let Some(dir) = picked else { return };
             let ds = dir.to_string_lossy().to_string();
             {
