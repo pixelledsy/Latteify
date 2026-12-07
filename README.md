@@ -34,7 +34,7 @@ An Android-style quick-settings panel for Windows, built with Rust and Slint usi
 
 ### CLI & URI Triggers
 
-Control Latteify from scripts, AutoHotkey, or desktop shortcuts:
+Control Latteify from external programs, scripts, AutoHotkey, or desktop shortcuts:
 
 | Action | CLI Flag | URI Scheme |
 | :--- | :--- | :--- |
@@ -45,21 +45,9 @@ Control Latteify from scripts, AutoHotkey, or desktop shortcuts:
 
 ## Tutorials
 
-### 1. Integrating with YASB
+### Using Custom Themes (YASB / matugen)
 
-You can trigger Latteify directly from a [YASB](https://github.com/amnweb/yasb) status bar button using either the CLI executable or the `latteify://` URI scheme.
+All configuration files, background images, and custom themes are stored in:
 
-Add a custom button widget to your YASB `config.yaml`:
-
-```yaml
-widgets:
-  latteify_button:
-    type: "yasb.custom.CustomWidget"
-    options:
-      label: "\ue429"
-      label_alt: "\ue429"
-      class_name: "latteify-widget"
-      exec_options:
-        run_once: true
-      callbacks:
-        on_left: "exec cmd.exe /c start latteify://toggle"
+```text
+%APPDATA%\Latteify
