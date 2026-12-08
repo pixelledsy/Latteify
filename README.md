@@ -10,7 +10,7 @@ An Android-style quick-settings panel for Windows, built with Rust and Slint usi
 
 <!-- Replace with a GIF demonstrating Island vs Fade animations or a main screenshot -->
 ![Latteify Overview](assets/preview.gif)
-Showcase also features a custom YASB bar.
+Showcase also features a custom YASB bar which is not included in here.
 
 | Latte | Matcha | Midnight |
 | :---: | :---: | :---: |
