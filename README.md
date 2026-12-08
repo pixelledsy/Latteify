@@ -14,6 +14,7 @@ An Android-style quick-settings panel for Windows, built with Rust and Slint usi
 | Latte | Matcha | Midnight |
 | :---: | :---: | :---: |
 | ![Latte Theme](assets/theme-latte.png) | ![Matcha Theme](assets/theme-matcha.png) | ![Midnight Theme](assets/theme-midnight.png) |
+Showcase also features a custom YASB bar.
 
 ## Features
 
