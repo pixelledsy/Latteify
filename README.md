@@ -21,9 +21,9 @@ Showcase also features a custom YASB bar which is not included in here.
 - **Popup Styles:** Switch between `Fade` and `Island` (a tab anchored to the screen edge that widens outward).
 - **Theming:** Includes built-in `Latte`, `Matcha`, and `Midnight` themes, or loads external YASB / matugen `.qml` theme files.
 - **Custom Backgrounds:** Supports background images with adjustable dimming, blur, and glass card borders.
-- **Network Tile:** Prioritizes Ethernet over Wi-Fi; click to view connection details and switch saved Wi-Fi networks.
 - **Widgets & Controls:** Up to 8 configurable quick tiles, custom launchers (icon + subtitle), built-in translator, system graphs, and calendar.
 - **Software Rendered:** Runs on Slint's CPU software renderer with zero GPU context overhead.
+- **Potato Hardware Compatible :** Runs smoothly even on a very old PC. (5-25MB of RAM usage)
 
 ## Getting Started
 
