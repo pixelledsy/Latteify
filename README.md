@@ -2,7 +2,7 @@
 
 An Android-style quick-settings panel for Windows, built with Rust and Slint using the software renderer.
 
-[![Platform](https://img.shields.io/badge/platform-Windows-blue.svg)](https://github.com/YOUR_USERNAME/Latteify)
+[![Platform](https://img.shields.io/badge/platform-Windows-blue.svg)](https://github.com/pixelledsy/Latteify)
 [![Built With](https://img.shields.io/badge/built%20with-Rust%20%2B%20Slint-orange.svg)](https://slint.rs/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
